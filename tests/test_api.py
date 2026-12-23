@@ -20,19 +20,24 @@ class Boundary(unittest.TestCase):
         self.addCleanup(runtime.stop)
 
     def test_foreign_origin(self):
-        r = self.client.post("/api/status", json={}, headers={
-            "origin":"https://example.org", "x-boardpilot":"local"})
+        r = self.client.post(
+            "/api/status",
+            json={},
+            headers={"origin": "https://example.org", "x-boardpilot": "local"},
+        )
         self.assertEqual(r.status_code, 403)
 
     def test_no_header(self):
-        self.assertEqual(self.client.post("/api/status", json={}).status_code,403)
+        self.assertEqual(self.client.post("/api/status", json={}).status_code, 403)
 
     def test_no_execution(self):
-        r=self.client.post("/api/invoke",json={},headers={"x-boardpilot":"local"})
-        self.assertEqual(r.status_code,404)
+        r = self.client.post("/api/invoke", json={}, headers={"x-boardpilot": "local"})
+        self.assertEqual(r.status_code, 404)
 
     def test_stale(self):
-        r=self.client.post("/api/read",json={"sid":"changed","token":"expired"},
-                           headers={"x-boardpilot":"local"})
-        self.assertIn("STALE",r.json()["error"])
-
+        r = self.client.post(
+            "/api/read",
+            json={"sid": "changed", "token": "expired"},
+            headers={"x-boardpilot": "local"},
+        )
+        self.assertIn("STALE", r.json()["error"])

@@ -299,6 +299,7 @@ function App() {
         const p = res.proposal;
         answer(
           [
+            "模型草案 · 未验证，不代表接口可用",
             p.goal,
             "约束 · " + p.constraints.join("、"),
             "缺少 · " + [...res.missing, ...p.missing].join("、"),
@@ -319,7 +320,7 @@ function App() {
                 " [" +
                 o.scope.join("、") +
                 "] " +
-                (res.rejected.includes(i) ? "与锁冲突" : "") +
+                (res.rejected.includes(i) ? "证据不足或与锁冲突" : "") +
                 "\n风险 · " +
                 o.risks.join("、") +
                 "\n证据 · " +
@@ -332,7 +333,9 @@ function App() {
                   )
                   .join("、"),
             ),
-            "模型倾向方案 " + (p.recommendation + 1) + " · " + p.reason,
+            res.status === "需补证或重选"
+              ? "推荐已搁置，请核实资料。"
+              : "待复核方案 " + (p.recommendation + 1) + " · " + p.reason,
             res.status + " · 未授权修改",
           ].join("\n\n"),
         );
@@ -573,7 +576,7 @@ function App() {
           {project && (
             <button className="export" onClick={exportFile}>
               <Download size={15} />
-              导出匿名连接图
+              复核并导出匿名连接图
             </button>
           )}
         </aside>
@@ -596,6 +599,10 @@ function App() {
           )}
           {project && (
             <>
+              <div className="eyebrow">
+                快照 {fmt(project.evidence.time)} · 仅定期检查身份，编辑后请刷新
+                · 导出时复核内容
+              </div>
               <div className="eyebrow">
                 {project.name}　/　{doc?.name || "无可用文档"}
               </div>

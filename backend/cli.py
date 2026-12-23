@@ -122,6 +122,10 @@ class CLI:
             or self.identity(sid) != expected
         ):
             raise Fault("STALE：读取期间工程改变，请刷新")
+        # Identity cannot detect edits inside an open document.
+        confirm = self._invoke(sid, "snapshot")
+        if confirm != data or self.identity(sid) != expected:
+            raise Fault("STALE：两次读回不一致，请在工程稳定后重试")
         return data
 
 

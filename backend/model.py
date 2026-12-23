@@ -1,6 +1,7 @@
 """受限只读分析。厂商协议与工程权限分离。"""
 
 import json
+import re
 import os
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
@@ -137,6 +138,30 @@ class Chat:
             raise Fault("MODEL_FORMAT：响应不符合方案结构，未采纳") from None
 
 
+def bus_pair(nets):
+    """只筛查同一器件上的成对命名。名称不能证明物理可用性。"""
+    matches = [re.fullmatch(r"(I2C[0-9]*_)?(SDA|SCL)([0-9]*)", n.upper()) for n in nets]
+    if len(matches) != 2 or not all(matches):
+        return False
+    a, b = matches
+    return a[2] != b[2] and (a[1], a[3]) == (b[1], b[3])
+
+
+def material(key, value):
+    if value is None or value == "":
+        return "MISSING"
+    if not isinstance(value, str):
+        return "UNKNOWN"
+    value = value.strip()
+    if value.upper() in ("冲突", "CONFLICT"):
+        return "CONFLICT"
+    if key == "interface":
+        return "KNOWN" if value.upper() in ("I2C", "I²C", "UART", "SPI") else "UNKNOWN"
+    unit = {"voltage": "m?V", "current": "[mµu]?A", "pullup": "[kM]?(?:Ω|ohm)"}[key]
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*" + unit, value)
+    return "KNOWN" if match and 0 < float(match[1]) < float("inf") else "UNKNOWN"
+
+
 def analyse(project, task: Task, provider: Provider):
     if not task.consent:
         raise Fault("CONSENT：未确认发送分析数据")
@@ -169,6 +194,13 @@ def analyse(project, task: Task, provider: Provider):
         if set(option.evidence) - evidence.keys():
             raise Fault("MODEL_FORMAT：资源引用不存在")
     missing = []
+    materials = {
+        key: material(key, task.module.get(key))
+        for key in ("interface", "voltage", "current", "pullup")
+    }
+    interface = str(task.module.get("interface", "")).strip().upper()
+    i2c = interface not in ("SPI", "UART")
+    unsupported = []
     if not task.firmware:
         missing.append("固件配置与实际接线")
     for key, label in [
@@ -176,20 +208,33 @@ def analyse(project, task: Task, provider: Provider):
         ("current", "电流预算"),
         ("interface", "总线类型"),
     ]:
-        if not task.module.get(key):
+        if materials[key] != "KNOWN":
             missing.append(label)
-    if str(task.module.get("interface", "")).upper() not in ("SPI", "UART"):
+    if i2c:
         if address(task.module.get("address")) is None:
             missing.append("模块地址")
-        if not task.module.get("pullup"):
+        if materials["pullup"] != "KNOWN":
             missing.append("上拉条件")
 
         if "occupied_addresses" not in task.firmware or any(
             address(v) is None for v in occupied
         ):
             missing.append("同段地址占用表")
+        for i, opt in enumerate(answer.options):
+            refs = [evidence[k] for k in opt.evidence if evidence[k]["kind"] == "I²C"]
+            if not any(bus_pair(row["nets"]) for row in refs):
+                unsupported.append(i)
+                if i == answer.recommendation:
+                    missing.append("同一接口的 SDA/SCL 成对信号证据")
+            elif not any(
+                row.get("state") == "KNOWN" and bus_pair(row["nets"]) for row in refs
+            ):
+                unsupported.append(i)
+                if i == answer.recommendation:
+                    missing.append("总线归属与实际可用性，网名仅是线索")
     addr = address(task.module.get("address"))
-    if addr is not None and addr in [address(v) for v in occupied]:
+    if i2c and addr is not None and addr in [address(v) for v in occupied]:
+        materials["address"] = "CONFLICT"
         missing.append("同值地址冲突，需核实总线段和地址配置")
     if not answer.options[answer.recommendation].evidence:
         missing.append("推荐方案缺少可定位工程引用")
@@ -200,11 +245,14 @@ def analyse(project, task: Task, provider: Provider):
     rejected = [
         i for i, opt in enumerate(answer.options) if set(opt.scope) & set(task.locks)
     ]
+    rejected = sorted(set(rejected + unsupported))
     blocked = answer.recommendation in rejected or bool(
         missing or answer.missing or project.state == "CONFLICT"
     )
     return dict(
         proposal=answer.model_dump(),
+        materials=materials,
+        unsupported=unsupported,
         evidence=evidence,
         missing=missing,
         rejected=rejected,

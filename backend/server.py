@@ -94,12 +94,16 @@ def run(action, q, record):
         cache.clear()
         raise Fault("STALE：工程已切换，请重新选择")
     if action == "check":
-        return dict(valid=True)
+        return dict(identity_valid=True, freshness="UNKNOWN")
     p = cache.get("project")
     if not p:
         raise Fault("NO_DATA")
     if action == "export":
-        return anonymous(p)
+        fresh = build(cli.read(q.sid, ident))
+        if fresh.evidence.revision != p.evidence.revision:
+            raise Fault("STALE：快照已变化，请刷新后再导出")
+        record.update(revision=fresh.evidence.revision, result="MATCH_AT_READ")
+        return anonymous(fresh)
     if action == "analyse" and q.task:
         if not q.task.consent or not settings()["enabled"]:
             raise Fault("MODEL_DISABLED：需要配置模型并确认发送")
@@ -134,11 +138,13 @@ def api(action: str, q: Query):
         cli.events.clear()
         start = time.monotonic()
         record = dict(
-            id=uuid4().hex,
+            run_id=uuid4().hex,
+            case_id=None,
+            experiment_group=None,
             time=now(),
             commit=commit,
             version=VERSION,
-            action=action,
+            action_type=action,
             model=None,
             usage=None,
             result=None,
@@ -158,15 +164,16 @@ def api(action: str, q: Query):
             reason = (
                 str(e) if isinstance(e, Fault) else "DATA_ERROR：无法解析输入或工程数据"
             )
-            if action in ("select", "read", "check") or reason.startswith(
-                ("STALE", "NOT_READY")
+            if (
+                action in ("select", "read", "check") and q.token == cache.get("token")
+            ) or reason.startswith(
+                ("STALE：工程", "STALE：快照", "STALE：两次", "NOT_READY")
             ):
                 cache.clear()
             record["error"] = reason
             response = {"error": reason}
         record.update(
             retries=sum(1 for c in cli.events if c.get("retry")),
-            group="A" if action == "read" else "B" if action == "analyse" else "C",
             changes=None,
             cost=None,
             tokens=None,
@@ -178,7 +185,7 @@ def api(action: str, q: Query):
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         return {
             **response,
-            "log": {k: record[k] for k in ("time", "ms", "calls", "id")},
+            "log": {k: record[k] for k in ("time", "ms", "calls", "run_id")},
         }
 
 

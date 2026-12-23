@@ -17,6 +17,7 @@ class Evidence(BaseModel):
     source: str
     time: str
     revision: str
+    freshness: str = "MATCH_AT_READ"
 
 
 class Diagnostic(BaseModel):
@@ -253,4 +254,10 @@ def anonymous(project):
                 ],
             )
         )
-    return dict(time=project.evidence.time, state=project.state, documents=docs)
+    return dict(
+        time=project.evidence.time,
+        revision=project.evidence.revision,
+        freshness=project.evidence.freshness,
+        state=project.state,
+        documents=docs,
+    )
