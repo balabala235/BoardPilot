@@ -20,3 +20,4 @@ dist/
 *.local
 coverage/
 .vscode/
+.ruff_cache/

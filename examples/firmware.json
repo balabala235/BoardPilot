@@ -1,0 +1,5 @@
+{
+  "occupied_addresses": ["0x1C"],
+  "reserved_interfaces": ["uart-console"],
+  "note": "合成示例，仅用于说明资料格式"
+}

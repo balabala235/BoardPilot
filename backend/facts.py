@@ -1,14 +1,16 @@
 """事实与证据。单板数据以文档为作用域，原理图与 PCB 分开保存。"""
-from collections import defaultdict
-from hashlib import sha256
+
 import json
 import re
+from collections import defaultdict
+from hashlib import sha256
 from typing import Literal
 
 from pydantic import BaseModel
+
 from .cli import Fault, now
 
-State = Literal['KNOWN', 'UNKNOWN', 'CONFLICT']
+State = Literal["KNOWN", "UNKNOWN", "CONFLICT"]
 
 
 class Evidence(BaseModel):
@@ -59,11 +61,11 @@ class Schematic(BaseModel):
     name: str
     parts: list[Component]
     nets: list[Net]
-    source: str = '原理图图元 + Protel2'
+    source: str = "原理图图元 + Protel2"
 
 
 class PCB(Schematic):
-    source: str = 'PCB 图元 + pcb_Net.getNetlist'
+    source: str = "PCB 图元 + pcb_Net.getNetlist"
 
 
 class Project(BaseModel):
@@ -75,13 +77,13 @@ class Project(BaseModel):
     pcbs: list[PCB] = []
     diagnostics: list[Diagnostic] = []
     resources: list[dict] = []
-    state: State = 'KNOWN'
+    state: State = "KNOWN"
 
 
 def parse(text):
-    lines = text.lstrip('\ufeff').splitlines()
-    if not lines or lines[0].strip() != 'PROTEL NETLIST 2.0':
-        raise Fault('NETLIST：不支持的网表')
+    lines = text.lstrip("\ufeff").splitlines()
+    if not lines or lines[0].strip() != "PROTEL NETLIST 2.0":
+        raise Fault("NETLIST：不支持的网表")
     props, groups = {}, defaultdict(list)
     pos = 1
     while pos < len(lines):
@@ -89,81 +91,92 @@ def parse(text):
         pos += 1
         if not token:
             continue
-        if token not in ('[', '('):
-            raise Fault('NETLIST：未知数据段')
+        if token not in ("[", "("):
+            raise Fault("NETLIST：未知数据段")
         try:
-            end = lines.index(']' if token == '[' else ')', pos)
+            end = lines.index("]" if token == "[" else ")", pos)
         except ValueError:
-            raise Fault('NETLIST：网表截断') from None
+            raise Fault("NETLIST：网表截断") from None
         body = [s.strip() for s in lines[pos:end]]
-        pos = end+1
+        pos = end + 1
         if not body:
-            raise Fault('NETLIST：空数据段')
-        if token == '[':
+            raise Fault("NETLIST：空数据段")
+        if token == "[":
             attrs = dict(zip(body[::2], body[1::2]))
-            ref = attrs.get('DESIGNATOR')
+            ref = attrs.get("DESIGNATOR")
             if not ref or ref in props:
-                raise Fault('NETLIST：位号缺失或重复')
+                raise Fault("NETLIST：位号缺失或重复")
             props[ref] = attrs
         else:
             if not body[0] or body[0] in groups:
-                raise Fault('NETLIST：网络重名或未命名')
+                raise Fault("NETLIST：网络重名或未命名")
             for item in body[1:]:
-                key = item.split(' ', 1)[0]
-                ref, sep, pin = key.rpartition('-')
+                key = item.split(" ", 1)[0]
+                ref, sep, pin = key.rpartition("-")
                 if not sep or not ref or not pin:
-                    raise Fault('NETLIST：无法解析端点')
+                    raise Fault("NETLIST：无法解析端点")
                 groups[body[0]].append(Connection(ref=ref, pin=pin))
     return props, groups
 
 
 def hint(name):
     for label, pattern in (
-        ('电源', r'GND|VCC|VDD|VSS|VBUS|VBAT|BAT|[+]?\d+V\d*|.*_\d+V'),
-        ('I²C', r'(?:I2C\d*_)?S(?:DA|CL)\d*'),
-        ('UART', r'(?:UART\d*_)?[RT]XD?\d*'),
-        ('SPI', r'(?:SPI\d*_)?(?:MISO|MOSI|SCK|SCLK|CS)\d*'),
+        ("电源", r"GND|VCC|VDD|VSS|VBUS|VBAT|BAT|[+]?\d+V\d*|.*_\d+V"),
+        ("I²C", r"(?:I2C\d*_)?S(?:DA|CL)\d*"),
+        ("UART", r"(?:UART\d*_)?[RT]XD?\d*"),
+        ("SPI", r"(?:SPI\d*_)?(?:MISO|MOSI|SCK|SCLK|CS)\d*"),
     ):
-        if re.fullmatch(pattern, name, re.I):
+        if re.fullmatch(pattern, name, re.IGNORECASE):
             return label
     return None
 
 
 def build(data):
     digest = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-    project = Project(**data['identity'], evidence=Evidence(
-        source='EDA CLI', time=now(), revision=digest))
+    project = Project(
+        **data["identity"],
+        evidence=Evidence(source="EDA CLI", time=now(), revision=digest),
+    )
 
-    def note(code, target, msg, state='UNKNOWN'):
-        project.diagnostics.append(Diagnostic(code=code, target=target, message=msg, state=state))
-        if project.state != 'CONFLICT':
+    def note(code, target, msg, state="UNKNOWN"):
+        project.diagnostics.append(
+            Diagnostic(code=code, target=target, message=msg, state=state)
+        )
+        if project.state != "CONFLICT":
             project.state = state
 
-    for err in data['errors']:
-        note(err['scope']+'_ERROR', err['id'], '文档读取失败，请检查同步状态')
-    for section, kind in [('pages', Schematic), ('pcbs', PCB)]:
+    for err in data["errors"]:
+        note(err["scope"] + "_ERROR", err["id"], "文档读取失败，请检查同步状态")
+    for section, kind in [("pages", Schematic), ("pcbs", PCB)]:
         for raw in data[section]:
             props, groups = {}, defaultdict(list)
             if kind is Schematic:
-                props, groups = parse(raw['netlist'])
+                props, groups = parse(raw["netlist"])
             else:
-                for item in raw['links']:
-                    for key, pin in (item['pins'] or {}).items():
-                        if pin.get('net'):
-                            groups[pin['net']].append(Connection(
-                                ref=item['ref'], pin=str(pin.get('number') or key)))
-            parts = [Component(**c) for c in raw['parts']]
-            refs = {c.ref:c for c in parts}
+                for item in raw["links"]:
+                    for key, pin in (item["pins"] or {}).items():
+                        if pin.get("net"):
+                            groups[pin["net"]].append(
+                                Connection(
+                                    ref=item["ref"], pin=str(pin.get("number") or key)
+                                )
+                            )
+            parts = [Component(**c) for c in raw["parts"]]
+            refs = {c.ref: c for c in parts}
             if len(refs) != len(parts):
-                raise Fault('重复位号或多单元器件，暂不合并')
-            for ref in props.keys()-refs.keys():
-                note('REF', ref, '网表位号无对应图元', 'CONFLICT')
+                raise Fault("重复位号或多单元器件，暂不合并")
+            for ref in props.keys() - refs.keys():
+                note("REF", ref, "网表位号无对应图元", "CONFLICT")
             if kind is PCB:
-                for item in raw['links']:
-                    if item['ref'] in refs:
-                        refs[item['ref']].pins = [
-                            Pin(number=str(pin.get('number') or key), name=pin.get('name'))
-                            for key, pin in (item['pins'] or {}).items()]
+                for item in raw["links"]:
+                    if item["ref"] in refs:
+                        refs[item["ref"]].pins = [
+                            Pin(
+                                number=str(pin.get("number") or key),
+                                name=pin.get("name"),
+                            )
+                            for key, pin in (item["pins"] or {}).items()
+                        ]
             index = defaultdict(list)
             nets = []
             for name, ends in groups.items():
@@ -174,48 +187,70 @@ def build(data):
             for c in parts:
                 if kind is Schematic:
                     attr = props.get(c.ref, {})
-                    c.footprint = attr.get('FOOTPRINT') or None
-                    c.model = attr.get('PARTTYPE') or None
+                    c.footprint = attr.get("FOOTPRINT") or None
+                    c.model = attr.get("PARTTYPE") or None
                     if not c.model:
-                        note('MODEL', c.ref, '缺少型号')
+                        note("MODEL", c.ref, "缺少型号")
                 if not c.footprint:
-                    note('PACKAGE', c.ref, '未获取封装')
+                    note("PACKAGE", c.ref, "未获取封装")
                 if not c.pins:
-                    note('PINS', c.ref, '未获取引脚')
+                    note("PINS", c.ref, "未获取引脚")
                 for pin in c.pins:
                     key = (c.ref, pin.number)
                     seen.add(key)
                     pin.nets = sorted(set(index.get(key, [])))
                     if len(pin.nets) > 1:
-                        note('MULTINET', '-'.join(key), '同一端点属于多个网络', 'CONFLICT')
+                        note(
+                            "MULTINET",
+                            "-".join(key),
+                            "同一端点属于多个网络",
+                            "CONFLICT",
+                        )
                 if kind is Schematic:
-                    for label in ('I²C', 'UART', 'SPI', '电源'):
-                        matches = [n.name for n in nets if n.hint == label
-                                   and any(e.ref == c.ref for e in n.endpoints)]
+                    for label in ("I²C", "UART", "SPI", "电源"):
+                        matches = [
+                            n.name
+                            for n in nets
+                            if n.hint == label
+                            and any(e.ref == c.ref for e in n.endpoints)
+                        ]
                         if matches:
-                            project.resources.append(dict(ref=c.ref, kind=label, nets=matches,
-                                state='UNKNOWN', source='网名推测，功能及空闲状态未确认'))
-            for key in index.keys()-seen:
-                note('ENDPOINT', '-'.join(key), '网表端点未在图元中找到', 'CONFLICT')
-            doc = kind(id=raw['id'], name=raw['name'], parts=parts, nets=nets)
+                            project.resources.append(
+                                dict(
+                                    ref=c.ref,
+                                    kind=label,
+                                    nets=matches,
+                                    state="UNKNOWN",
+                                    source="网名推测，功能及空闲状态未确认",
+                                )
+                            )
+            for key in index.keys() - seen:
+                note("ENDPOINT", "-".join(key), "网表端点未在图元中找到", "CONFLICT")
+            doc = kind(id=raw["id"], name=raw["name"], parts=parts, nets=nets)
             (project.pcbs if kind is PCB else project.schematics).append(doc)
-    for docs, code in [(project.pcbs, 'PCB'), (project.schematics, 'SCH')]:
-        if not docs and not any(d.code == code+'_ERROR' for d in project.diagnostics):
-            note(code+'_ABSENT', project.name, '工程未包含此类文档')
+    for docs, code in [(project.pcbs, "PCB"), (project.schematics, "SCH")]:
+        if not docs and not any(d.code == code + "_ERROR" for d in project.diagnostics):
+            note(code + "_ABSENT", project.name, "工程未包含此类文档")
     return project
 
 
 def anonymous(project):
     """仅导出匿名连接图，丢弃名称、位号、坐标、料号及路径。"""
     docs = []
-    for doc in project.schematics+project.pcbs:
-        refs = {c.ref:i for i, c in enumerate(doc.parts)}
+    for doc in project.schematics + project.pcbs:
+        refs = {c.ref: i for i, c in enumerate(doc.parts)}
         pins = {}
         for c in doc.parts:
             for p in c.pins:
                 pins[c.ref, p.number] = len(pins)
-        docs.append(dict(source=doc.source, count=len(refs),
-            nets=[[[refs.get(e.ref), pins.get((e.ref,e.pin))] for e in n.endpoints]
-                  for n in doc.nets]))
+        docs.append(
+            dict(
+                source=doc.source,
+                count=len(refs),
+                nets=[
+                    [[refs.get(e.ref), pins.get((e.ref, e.pin))] for e in n.endpoints]
+                    for n in doc.nets
+                ],
+            )
+        )
     return dict(time=project.evidence.time, state=project.state, documents=docs)
-
