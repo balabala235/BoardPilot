@@ -1,0 +1,271 @@
+"""候选与现状分离。工具仅查询绑定的读回数据，不执行工程写入。"""
+
+import re
+from typing import Literal
+from .model import Strict, bus_pair
+from .cli import Fault
+from pydantic import Field
+
+
+class Plan(Strict):
+    title: str = Field(min_length=1)
+    scope: list[
+        Literal["不修改", "接线", "固件", "原理图", "PCB", "换件", "补证", "无解"]
+    ] = Field(min_length=1)
+    evidence: list[str]
+    rationale: str
+    modules: list[str] = []
+    bom: list[str] = []
+    connections: list[str] = []
+    pins: dict[str, str] = {}
+    power: str = ""
+    risks: list[str] = []
+    acceptance: list[str] = []
+    changes: list[str] = []
+
+
+class Step(Strict):
+    action: str
+    query: str = Field(default="", max_length=128)
+    offset: int = Field(default=0, ge=0)
+    questions: list[str] = Field(default=[], max_length=3)
+    plans: list[Plan] = Field(default=[], max_length=4)
+    constraints: list[str] = []
+    preferences: list[str] = []
+    summary: str = ""
+
+
+TOOLS = dict(
+    summary="文档统计",
+    component="位号查型号封装",
+    pins="位号查引脚和网",
+    net="网络名查端点",
+    resources="按位号查接口线索",
+    firmware="用户固件资料",
+    module="用户模块规格",
+    search="工程内检索型号位号",
+    checks="实际检查",
+    validate="检查 plans 中的候选",
+    compare="比较 plans",
+    ask="追问最多三项",
+    finish="提交 plans",
+)
+
+
+def audit(p):
+    if not p:
+        return {"工程": "UNKNOWN"}
+    out = {
+        "读回身份与快照": "PASS",
+        "官方 ERC": "UNKNOWN",
+        "官方 DRC": "UNKNOWN",
+        "机械与丝印": "UNKNOWN",
+    }
+    for label, docs in [("原理图", p.schematics), ("PCB", p.pcbs)]:
+        out[label] = "PASS" if docs else "UNKNOWN"
+    parts = [c for d in p.schematics for c in d.parts]
+    out["封装字段齐全"] = (
+        ("PASS" if all(c.footprint for c in parts) else "FAIL") if parts else "UNKNOWN"
+    )
+    out["跨层同名网络端点"] = "UNKNOWN"
+    if len(p.schematics) == len(p.pcbs) == 1:
+
+        def endpoints(d):
+            return {(n.name, e.ref, e.pin) for n in d.nets for e in n.endpoints}
+
+        a, b = endpoints(p.schematics[0]), endpoints(p.pcbs[0])
+        if a and b:
+            out["跨层同名网络端点"] = "PASS" if a == b else "FAIL"
+    return out
+
+
+def query(step, p, f, m):
+    k = step.action
+    q = step.query
+    docs = p.schematics + p.pcbs if p else []
+    if k == "summary":
+        return [
+            dict(source=d.source, parts=len(d.parts), nets=len(d.nets)) for d in docs
+        ]
+    if k == "checks":
+        return audit(p)
+    if k in ("firmware", "module"):
+        return f if k == "firmware" else m
+    if k == "resources":
+        rows = [r for r in (p.resources if p else []) if not q or r["ref"] == q]
+    elif k == "net":
+        rows = [
+            dict(doc=d.name, net=q, **e.model_dump())
+            for d in docs
+            for n in d.nets
+            if n.name == q
+            for e in n.endpoints
+        ]
+    elif k in ("component", "pins", "search"):
+        rows = []
+        for d in docs:
+            for c in d.parts:
+                if (
+                    (q.casefold() in (c.ref + " " + (c.model or "")).casefold())
+                    if k == "search"
+                    else c.ref == q
+                ):
+                    if k == "pins":
+                        rows.extend(
+                            dict(ref=c.ref, doc=d.name, **i.model_dump())
+                            for i in c.pins
+                        )
+                    else:
+                        rows.append(
+                            dict(
+                                ref=c.ref,
+                                model=c.model,
+                                footprint=c.footprint,
+                                doc=d.name,
+                            )
+                        )
+    else:
+        raise Fault("未注册工具")
+    return dict(matches=rows[step.offset : step.offset + 10], total=len(rows))
+
+
+def verify(plan, p, f, m, locks, proof):
+    result = {}
+
+    def check(label, ok=None):
+        result[label] = "UNKNOWN" if ok is None else ("PASS" if ok else "FAIL")
+
+    check("授权范围", not set(locks).intersection(plan.scope))
+    check(
+        "方案完整",
+        True
+        if plan.rationale and plan.acceptance and (plan.connections or plan.changes)
+        else None,
+    )
+    check("引用存在", all(k in proof for k in plan.evidence) if plan.evidence else None)
+    check("引用支持完整结论")
+    check("工程读回", True if p else None)
+    index = {
+        (c.ref, i.number): i.nets
+        for d in (p.schematics if p else [])
+        for c in d.parts
+        for i in c.pins
+    }
+    check(
+        "位号引脚存在",
+        all(tuple(pin.rsplit("-", 1)) in index for pin in plan.pins)
+        if index and plan.pins
+        else None,
+    )
+    check(
+        "引脚网络对应",
+        all(
+            name in index.get(tuple(pin.rsplit("-", 1)), [])
+            for pin, name in plan.pins.items()
+        )
+        if index and plan.pins and "原理图" not in plan.scope
+        else None,
+    )
+    mapping = f.get("pins")
+    check(
+        "固件引脚一致",
+        all(
+            net in index.get(tuple(pin.rsplit("-", 1)), [])
+            for pin, net in mapping.items()
+        )
+        if index and isinstance(mapping, dict) and mapping
+        else None,
+    )
+    gpio = f.get("gpio")
+    check(
+        "GPIO独占",
+        len(set(map(str, gpio.values()))) == len(gpio)
+        if isinstance(gpio, dict)
+        and gpio
+        and all(type(x) == int and x >= 0 for x in gpio.values())
+        else None,
+    )
+
+    def num(x):
+        return type(x) in (int, float) and 0 < x < 1e7
+
+    for title, a, b in [
+        ("供电余量", f.get("available_ma"), m.get("load_ma")),
+        ("电平标称匹配", f.get("logic_v"), m.get("logic_v")),
+    ]:
+        check(
+            title,
+            (a >= b if title == "供电余量" else a == b) if num(a) and num(b) else None,
+        )
+    ref = m.get("connector")
+    pair = next(
+        (
+            r
+            for r in (p.resources if p else [])
+            if r["ref"] == ref and r["kind"] == "I²C" and bus_pair(r["nets"])
+        ),
+        None,
+    )
+    check("I²C同位号成对命名", True if pair else None)
+    bus = f.get("bus")
+    same = bool(
+        pair
+        and isinstance(bus, str)
+        and bus == m.get("bus")
+        and bus not in ("", "未知", "待定", "不确定")
+        and f.get("connector") == ref
+    )
+    check("总线资料同段", True if same else None)
+    check(
+        "接口空闲",
+        not f["occupied"] if same and type(f.get("occupied")) == bool else None,
+    )
+    check("上拉资料", True if same and num(f.get("pullup_ohm")) else None)
+
+    def valid(x):
+        return type(x) == int and 8 <= x <= 119
+
+    addr = m.get("address")
+    used = f.get("occupied_addresses")
+    known = same and valid(addr) and isinstance(used, list) and all(map(valid, used))
+    check("地址可用", addr not in used if known else None)
+    choices = m.get("selectable_addresses")
+    alternatives = (
+        [x for x in choices if valid(x) and x not in used]
+        if known and addr in used and isinstance(choices, list)
+        else []
+    )
+    if pair:
+        check(
+            "引用含目标接口",
+            any(
+                any(
+                    row.get("ref") == ref and row.get("nets") == pair["nets"]
+                    for row in proof.get(k, {}).get("matches", [])
+                    if isinstance(row, dict)
+                )
+                for k in plan.evidence
+                if isinstance(proof.get(k), dict)
+            ),
+        )
+    return dict(
+        plan=plan.model_dump(),
+        checks=result,
+        alternatives=alternatives,
+        status="FAIL"
+        if "FAIL" in result.values()
+        else "UNKNOWN"
+        if "UNKNOWN" in result.values()
+        else "PASS",
+        executed=False,
+    )
+
+
+def locks_for(text):
+    return [
+        k
+        for k in ("PCB", "固件", "原理图", "接线")
+        if re.search(
+            r"(禁止|不得|不能|不允许)(?:修改|改动|改|调整)?\s*" + k, text, re.I
+        )
+    ]

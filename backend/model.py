@@ -178,14 +178,16 @@ def analyse(project, task: Task, provider: Provider):
         except ValueError:
             return None
 
-    evidence = {f"R{i}": row for i, row in enumerate(project.resources[:80])}
+    if len(project.resources) > 80:
+        raise Fault("请使用工作台分页工具查询")
+    evidence = {f"R{i}": row for i, row in enumerate(project.resources)}
     packet = dict(
         question=task.question,
         locks=task.locks,
         resources=evidence,
         firmware=task.firmware,
         module=task.module,
-        omitted=max(len(project.resources) - 80, 0),
+        omitted=0,
     )
     answer, usage = provider.complete(packet)
     if answer.recommendation >= len(answer.options):

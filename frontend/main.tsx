@@ -1,4 +1,5 @@
-import {Models} from "./Models";
+import { Studio } from "./Studio";
+import { Models } from "./Models";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -115,6 +116,7 @@ function MapView({ doc, pick }: { doc: Doc; pick: (p: Part) => void }) {
   );
 }
 function App() {
+  const [studio, show] = useState(true);
   const [status, setStatus] = useState<Status>(),
     [project, setProject] = useState<Project>(),
     [sid, setSid] = useState("");
@@ -274,75 +276,6 @@ function App() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     });
-  }
-  function analyse() {
-    if (!model?.enabled) {
-      configure(true);
-      return;
-    }
-    if (
-      !confirm(
-        "将向" +
-          (model.remote ? "远程接口（可能计费）" : "本机模型") +
-          "发送问题、勾选约束、资源摘要和所选 JSON 内容。请确认无密钥或敏感信息且允许发送。",
-      )
-    )
-      return;
-    run(
-      "分析中",
-      async () => {
-        answer("");
-        const res = await request("analyse", {
-          sid,
-          token: token.current,
-          task: { question, locks, ...files, consent: true },
-        });
-        const p = res.proposal;
-        answer(
-          [
-            "模型草案 · 未验证，不代表接口可用",
-            p.goal,
-            "约束 · " + p.constraints.join("、"),
-            "缺少 · " + [...res.missing, ...p.missing].join("、"),
-            ...p.options.map(
-              (
-                o: {
-                  scope: string[];
-                  risks: string[];
-                  plan: string;
-                  evidence: string[];
-                },
-                i: number,
-              ) =>
-                i +
-                1 +
-                ". " +
-                o.plan +
-                " [" +
-                o.scope.join("、") +
-                "] " +
-                (res.rejected.includes(i) ? "证据不足或与锁冲突" : "") +
-                "\n风险 · " +
-                o.risks.join("、") +
-                "\n证据 · " +
-                o.evidence
-                  .map(
-                    (k) =>
-                      res.evidence[k].ref +
-                      " " +
-                      res.evidence[k].nets.join("/"),
-                  )
-                  .join("、"),
-            ),
-            res.status === "需补证或重选"
-              ? "推荐已搁置，请核实资料。"
-              : "待复核方案 " + (p.recommendation + 1) + " · " + p.reason,
-            res.status + " · 未授权修改",
-          ].join("\n\n"),
-        );
-      },
-      false,
-    );
   }
   function table() {
     if (tab === 1 && part)
@@ -518,254 +451,183 @@ function App() {
           <SlidersHorizontal size={15} />
           设置
         </button>
+        <button onClick={() => show(!studio)}>
+          {studio ? "工程浏览" : "决策工作台"}
+        </button>
       </header>
-      <main>
-        <aside>
-          <h4>
-            工程资源{" "}
-            <button
-              title="重新检测窗口并清除当前选择"
-              disabled={!!busy}
-              onClick={discover}
-            >
-              <RefreshCw size={14} />
-            </button>
-          </h4>
-          <div className="project">
-            <Layers size={16} />
-            {project?.name || "未选择工程"}
-          </div>
-          {docs.map((v, i) => (
-            <button
-              className={"nav " + (idx === i ? "doc" : "")}
-              key={v.id}
-              onClick={() => {
-                docAt(i);
-                change(0);
-              }}
-            >
-              <FileText size={15} />
-              {i < (project?.schematics.length || 0) ? "原理图" : "PCB"} ·{" "}
-              {v.name}
-            </button>
-          ))}
-          {d
-            .filter(
-              (x) => x.code.endsWith("ERROR") || x.code.endsWith("ABSENT"),
-            )
-            .map((v, i) => (
-              <p key={i}>
-                {v.code.split("_")[0]} · {v.message}
-              </p>
-            ))}
-          <h4>数据浏览</h4>
-          {tabs.map((n, i) => {
-            const I = icons[i];
-            return (
+      {studio ? (
+        <Studio
+          key={sid + String(settings)}
+          project={project}
+          sid={sid}
+          token={token.current}
+          settings={() => configure(true)}
+          browse={() => show(false)}
+        />
+      ) : (
+        <main>
+          <aside>
+            <h4>
+              工程资源{" "}
               <button
-                key={i}
-                className={"nav " + (tab === i ? "active" : "")}
-                disabled={!project}
-                onClick={() => change(i)}
+                title="重新检测窗口并清除当前选择"
+                disabled={!!busy}
+                onClick={discover}
               >
-                <I size={16} />
-                {n}
-                <small>{counts[i]}</small>
+                <RefreshCw size={14} />
               </button>
-            );
-          })}
-          {project && (
-            <button className="export" onClick={exportFile}>
-              <Download size={15} />
-              复核并导出匿名连接图
-            </button>
-          )}
-        </aside>
-        <article>
-          {error && <div role="alert">{error}</div>}
-          {busy && <p className="ok">{busy}…</p>}
-          {!project && !busy && (
-            <div className="empty">
-              <CircuitBoard size={50} />
-              <h2>读取已有硬件工程</h2>
-              <p>
-                在嘉立创 EDA 专业版打开工程，然后从顶部选择窗口。
-                <br />
-                读取会激活图页，不保存或改写设计。
-              </p>
-              <button onClick={discover}>
-                检测编辑器 <ArrowRight size={16} />
-              </button>
+            </h4>
+            <div className="project">
+              <Layers size={16} />
+              {project?.name || "未选择工程"}
             </div>
-          )}
-          {project && (
-            <>
-              <div className="eyebrow">
-                快照 {fmt(project.evidence.time)} · 仅定期检查身份，编辑后请刷新
-                · 导出时复核内容
-              </div>
-              <div className="eyebrow">
-                {project.name}　/　{doc?.name || "无可用文档"}
-              </div>
-              <h2>
-                {tabs[tab]}{" "}
-                <small>
-                  {project.state === "KNOWN"
-                    ? "已采集"
-                    : project.state === "CONFLICT"
-                      ? "存在冲突"
-                      : "待补证"}
-                </small>
-              </h2>
-              {tab === 0 && (
-                <>
-                  <div className="metrics">
-                    {["元器件", "引脚", "网络", "已分配封装"].map((t, i) => (
-                      <div key={t}>
-                        {t}
-                        <b>
-                          {doc
-                            ? [
-                                parts.length,
-                                parts.reduce((a, c) => a + c.pins.length, 0),
-                                nets.length,
-                                parts.filter((p) => p.footprint).length,
-                              ][i]
-                            : "—"}
-                        </b>
-                      </div>
-                    ))}
-                  </div>
-                  {doc && (
-                    <>
-                      <h3>
-                        器件位置 <small>图元中心 · 点击查看引脚</small>
-                      </h3>
-                      <MapView doc={doc} pick={(p) => change(1, p.ref)} />
-                    </>
-                  )}
-                  <h3>采集证据</h3>
-                  <div className="evidence">
-                    {doc?.source} · {fmt(project.evidence.time)}
-                    <br />
-                    工程 ID　{project.uuid}
-                    <br />
-                    快照 SHA-256　{project.evidence.revision}
-                  </div>
-                  <h3>元器件明细</h3>
-                </>
-              )}
-              {tab > 0 && !focus && (
-                <label className="search">
-                  <Search size={16} />
-                  <input
-                    value={search}
-                    placeholder="筛选当前列表"
-                    onChange={(e) => filter(e.target.value)}
-                  />
-                </label>
-              )}
-              {table()}
-              {tab > 0 && (
-                <p>
-                  {doc?.source} · {fmt(project.evidence.time)}
+            {docs.map((v, i) => (
+              <button
+                className={"nav " + (idx === i ? "doc" : "")}
+                key={v.id}
+                onClick={() => {
+                  docAt(i);
+                  change(0);
+                }}
+              >
+                <FileText size={15} />
+                {i < (project?.schematics.length || 0)
+                  ? "原理图"
+                  : "PCB"} · {v.name}
+              </button>
+            ))}
+            {d
+              .filter(
+                (x) => x.code.endsWith("ERROR") || x.code.endsWith("ABSENT"),
+              )
+              .map((v, i) => (
+                <p key={i}>
+                  {v.code.split("_")[0]} · {v.message}
                 </p>
-              )}
-            </>
-          )}
-        </article>
-        <section key={sid + generation.current} inert={!!busy}>
-          <h4>
-            <Sparkles size={16} /> AI 改版分析
-          </h4>
-          <div className="notice">
-            {model?.enabled ? model.model : "基础模式 · AI 未启用"}
-            <p>
-              {model?.enabled
-                ? "仅生成建议，所有工程操作保持只读。"
-                : "无需密钥即可查看工程、追踪网络与检查缺项。"}
-            </p>
-            <button onClick={() => configure(true)}>
-              模型配置 <ArrowRight size={14} />
-            </button>
-          </div>
-          <h3>改版需求</h3>
-          <textarea
-            placeholder="描述目标功能及必须保留的条件…"
-            value={question}
-            onChange={(e) => {
-              ask(e.target.value);
-              answer("");
-            }}
-          />
-          <button
-            onClick={() => {
-              ask(sample);
-              answer("");
-            }}
-          >
-            填入 IMU 示例需求
-          </button>
-          <h3>禁止修改</h3>
-          {["接线", "固件", "原理图", "PCB"].map((t) => (
-            <label key={t}>
-              <input
-                type="checkbox"
-                checked={locks.includes(t)}
-                onChange={() => {
-                  answer("");
-                  lock(
-                    locks.includes(t)
-                      ? locks.filter((s) => s !== t)
-                      : [...locks, t],
-                  );
-                }}
-              />
-              {t}
-            </label>
-          ))}
-          <h3>补充资料 · JSON</h3>
-          {["firmware", "module"].map((k, i) => (
-            <label className="file" key={k + sid}>
-              <FileJson size={16} />
-              {i ? "模块规格" : "固件配置"}
-              <input
-                type="file"
-                accept=".json"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  answer("");
-                  try {
-                    if (f.size > 20000) throw Error();
-                    const v = JSON.parse(await f.text());
-                    if (!v || Array.isArray(v) || typeof v !== "object")
-                      throw Error();
-                    attach((old) => ({ ...old, [k]: v }));
-                    fail("");
-                  } catch {
-                    attach((old) =>
-                      Object.fromEntries(
-                        Object.entries(old).filter(([n]) => n !== k),
-                      ),
-                    );
-                    fail("需要 20 KB 内的 JSON 对象");
-                  }
-                }}
-              />
-            </label>
-          ))}
-          <button
-            className="primary"
-            onClick={analyse}
-            disabled={!!busy || !project || !question.trim() || !model?.enabled}
-          >
-            <Send size={15} />
-            只读分析
-          </button>
-          {ai && <div className="result">{ai}</div>}
-        </section>
-      </main>
+              ))}
+            <h4>数据浏览</h4>
+            {tabs.map((n, i) => {
+              const I = icons[i];
+              return (
+                <button
+                  key={i}
+                  className={"nav " + (tab === i ? "active" : "")}
+                  disabled={!project}
+                  onClick={() => change(i)}
+                >
+                  <I size={16} />
+                  {n}
+                  <small>{counts[i]}</small>
+                </button>
+              );
+            })}
+            {project && (
+              <button className="export" onClick={exportFile}>
+                <Download size={15} />
+                复核并导出匿名连接图
+              </button>
+            )}
+          </aside>
+          <article>
+            {error && <div role="alert">{error}</div>}
+            {busy && <p className="ok">{busy}…</p>}
+            {!project && !busy && (
+              <div className="empty">
+                <CircuitBoard size={50} />
+                <h2>读取已有硬件工程</h2>
+                <p>
+                  在嘉立创 EDA 专业版打开工程，然后从顶部选择窗口。
+                  <br />
+                  读取会激活图页，不保存或改写设计。
+                </p>
+                <button onClick={discover}>
+                  检测编辑器 <ArrowRight size={16} />
+                </button>
+              </div>
+            )}
+            {project && (
+              <>
+                <div className="eyebrow">
+                  快照 {fmt(project.evidence.time)} ·
+                  仅定期检查身份，编辑后请刷新 · 导出时复核内容
+                </div>
+                <div className="eyebrow">
+                  {project.name}　/　{doc?.name || "无可用文档"}
+                </div>
+                <h2>
+                  {tabs[tab]}{" "}
+                  <small>
+                    {project.state === "KNOWN"
+                      ? "已采集"
+                      : project.state === "CONFLICT"
+                        ? "存在冲突"
+                        : "待补证"}
+                  </small>
+                </h2>
+                {tab === 0 && (
+                  <>
+                    <div className="metrics">
+                      {["元器件", "引脚", "网络", "已分配封装"].map((t, i) => (
+                        <div key={t}>
+                          {t}
+                          <b>
+                            {doc
+                              ? [
+                                  parts.length,
+                                  parts.reduce((a, c) => a + c.pins.length, 0),
+                                  nets.length,
+                                  parts.filter((p) => p.footprint).length,
+                                ][i]
+                              : "—"}
+                          </b>
+                        </div>
+                      ))}
+                    </div>
+                    {doc && (
+                      <>
+                        <h3>
+                          器件位置 <small>图元中心 · 点击查看引脚</small>
+                        </h3>
+                        <MapView doc={doc} pick={(p) => change(1, p.ref)} />
+                      </>
+                    )}
+                    <h3>采集证据</h3>
+                    <div className="evidence">
+                      {doc?.source} · {fmt(project.evidence.time)}
+                      <br />
+                      工程 ID　{project.uuid}
+                      <br />
+                      快照 SHA-256　{project.evidence.revision}
+                    </div>
+                    <h3>元器件明细</h3>
+                  </>
+                )}
+                {tab > 0 && !focus && (
+                  <label className="search">
+                    <Search size={16} />
+                    <input
+                      value={search}
+                      placeholder="筛选当前列表"
+                      onChange={(e) => filter(e.target.value)}
+                    />
+                  </label>
+                )}
+                {table()}
+                {tab > 0 && (
+                  <p>
+                    {doc?.source} · {fmt(project.evidence.time)}
+                  </p>
+                )}
+              </>
+            )}
+          </article>
+          <section>
+            <h3>工程决策</h3>
+            <button onClick={() => show(true)}>进入任务工作台</button>
+            <p>读回仅反映采集时刻。请勿在采集期间切换或编辑文档。</p>
+          </section>{" "}
+        </main>
+      )}
       <footer>
         <button onClick={() => expand(!logOpen)}>
           <Terminal size={16} />
@@ -784,7 +646,7 @@ function App() {
           ))}
         </div>
       )}
-      {settings && <Models close={()=>configure(false)}/>}
+      {settings && <Models close={() => configure(false)} />}
     </>
   );
 }

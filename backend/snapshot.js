@@ -1,4 +1,5 @@
 // 仅展开文档和读回。禁止保存、编辑、关闭工程。
+const start=Date.now(); let schMs=0,pcbMs=0;
 const p = await eda.dmt_Project.getCurrentProjectInfo();
 if (!p?.uuid) return null;
 const identity = {
@@ -29,7 +30,7 @@ async function activate(id) {
 }
 for (const b of p.data) {
   const s = b.schematic;
-  if (s) {
+  if (s) { const t=Date.now();
     const parts = [];
     try {
       if (!s.page?.length) throw Error("PAGE");
@@ -69,7 +70,8 @@ for (const b of p.data) {
       });
     }
   }
-  if (b.pcb) {
+  schMs=Date.now()-start-pcbMs;
+  if (b.pcb) { const t=Date.now();
     try {
       await activate(b.pcb.uuid);
       const parts = (await eda.pcb_PrimitiveComponent.getAll()).map((c) => ({
@@ -101,4 +103,7 @@ for (const b of p.data) {
     }
   }
 }
+const end = await eda.dmt_Project.getCurrentProjectInfo();
+const ids=end?.data?.flatMap(b=>[b.schematic?.uuid,...(b.schematic?.page||[]).map(g=>g.uuid),b.pcb?.uuid].filter(Boolean));
+if(end?.uuid!==p.uuid||end.friendlyName!==identity.name||JSON.stringify(ids)!==JSON.stringify(identity.documents))throw Error("STALE");
 return { identity, pages, pcbs, errors };

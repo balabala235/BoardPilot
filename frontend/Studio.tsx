@@ -1,0 +1,355 @@
+import { useEffect, useState } from "react";
+import { api, consent } from "./Models";
+export function Studio({ sid, token, project, settings, browse }: any) {
+  const [mode, setMode] = useState("从零设计"),
+    [text, ask] = useState(""),
+    [t, set] = useState<any>(),
+    [history, recent] = useState<any[]>([]),
+    [cfg, model] = useState<any>(),
+    [msg, say] = useState(""),
+    [locks, lock] = useState<string[]>([]),
+    [files, add] = useState<any>({}),
+    [limit, max] = useState(4),
+    [budget, cap] = useState(40000);
+  async function init() {
+    try {
+      model((await api("local/init")).active);
+      recent(await api("tasks/history"));
+    } catch (e) {
+      say(String(e));
+    }
+  }
+  useEffect(() => {
+    init();
+  }, []);
+  async function load(id: string) {
+    try {
+      const x = await api("tasks/get", { id });
+      set(x);
+      setMode(x.mode);
+      lock(x.locks);
+      add({ module: x.module, firmware: x.firmware });
+      if (!x.running) init();
+    } catch (e) {
+      say(String(e));
+    }
+  }
+  useEffect(() => {
+    if (t?.running) {
+      const interval = setTimeout(() => load(t.id), 950);
+      return () => clearTimeout(interval);
+    }
+  }, [t]);
+  async function submit(ai: boolean) {
+    try {
+      const active = (await api("local/init")).active;
+      if (ai && !active) {
+        settings();
+        return;
+      }
+      if (
+        ai &&
+        !consent(
+          active,
+          "本任务最多 " +
+            limit +
+            " 次，需求和追问、锁定条件" +
+            (mode === "从零设计"
+              ? "，不读取工程"
+              : "，按需发送器件、脚号、网络及检查摘要") +
+            "，附件 " +
+            Object.keys(files).join("、") +
+            "。请勿包含密钥或隐私。",
+        )
+      )
+        return;
+      const a = await api("tasks/start", {
+        ...files,
+        mode,
+        text,
+        locks,
+        sid,
+        token,
+        id: t?.id,
+        consent: ai,
+        active,
+        limit,
+        budget,
+      });
+      say("");
+      ask("");
+      await load(a.id);
+    } catch (e) {
+      say(String(e));
+    }
+  }
+  function download(md: boolean) {
+    let data = JSON.stringify(t, null, 2);
+    if (md)
+      data = [
+        "# " + t.mode,
+        "状态 " + t.status + " · 仅为规划，未修改工程",
+        "## 需求",
+        ...t.turns,
+        "## 保护范围",
+        t.locks.join("、"),
+        "## 待确认",
+        ...t.questions,
+        ...t.reports.flatMap((r: any) => [
+          "## " + r.plan.title,
+          r.status,
+          r.plan.rationale,
+          ...r.plan.connections,
+          "BOM " + r.plan.bom.join("、"),
+          "风险 " + r.plan.risks.join("、"),
+        ]),
+        "## 完整证据与验证",
+        "    " + JSON.stringify(t).replaceAll("<", "&lt;"),
+      ]
+        .map((s) => s.replaceAll("<", "&lt;"))
+        .join("\n\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
+    a.download = "plan-" + t.id + (md ? ".md" : ".json");
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function reset() {
+    set(undefined);
+    lock([]);
+    ask("");
+    say("");
+    add({});
+    init();
+  }
+  const ready = (mode === "从零设计" || project) && text.trim() && !t?.running;
+  return (
+    <main className="studio">
+      <aside>
+        <button className="primary" onClick={reset}>
+          ＋ 新建任务
+        </button>
+        <h3>最近任务</h3>
+        {history.map((x) => (
+          <button
+            className="nav"
+            key={x.id}
+            onClick={() => {
+              reset();
+              load(x.id);
+            }}
+          >
+            {x.mode} · {new Date(x.time).toLocaleString()}
+          </button>
+        ))}
+        <button onClick={browse}>浏览工程资源 →</button>
+      </aside>
+      <article>
+        <div className="eyebrow">BOARDPILOT　 /　只读工作台</div>
+        <h2>设计与工程决策</h2>
+        <div className="row">
+          {["从零设计", "智能改版", "工程审查"].map((x) => (
+            <button
+              key={x}
+              disabled={!!t}
+              className={mode === x ? "active" : ""}
+              onClick={() => setMode(x)}
+            >
+              {x}
+            </button>
+          ))}
+        </div>
+        {mode !== "从零设计" && !project && (
+          <p>从顶部选择 EDA 窗口，读回后即可开始。</p>
+        )}
+        {msg && <div role="alert">{msg}</div>}
+        {t && (
+          <>
+            <p>
+              历史快照 · {t.project || "无工程"} · {t.revision?.slice(0, 12)}
+              　继续时重新校验
+            </p>
+            {t.turns.map((s: string, i: number) => (
+              <div className="notice" key={i}>
+                {s}
+              </div>
+            ))}
+            <h3>{t.status}</h3>
+            {t.events.map((e: any, i: number) => (
+              <div key={i} className="evidence">
+                {e.time.slice(11, 19)} UTC　{e.message}
+              </div>
+            ))}
+            {t.running ? (
+              <button
+                onClick={() =>
+                  api("tasks/cancel", { id: t.id }).then(() =>
+                    say("已请求停止，等待在途调用返回"),
+                  )
+                }
+              >
+                取消任务
+              </button>
+            ) : (
+              <div className="row">
+                <button onClick={() => download(false)}>导出 JSON</button>
+                <button onClick={() => download(true)}>导出 Markdown</button>
+                <button
+                  onClick={async () => {
+                    if (confirm("删除本机记录？")) {
+                      await api("tasks/delete", { id: t.id });
+                      reset();
+                    }
+                  }}
+                >
+                  删除任务
+                </button>
+              </div>
+            )}
+            {t.questions.map((q: string) => (
+              <p key={q} className="ok">
+                {q}
+              </p>
+            ))}
+            {t.reports.map((r: any, i: number) => (
+              <Report key={i} r={r} />
+            ))}
+            <details>
+              <summary>工具证据与提案记录</summary>
+              <pre>
+                {JSON.stringify([t.evidence, t.rounds, t.steps], null, 2)}
+              </pre>
+            </details>
+          </>
+        )}
+        <textarea
+          placeholder={
+            t ? "补充资料或继续提问" : "描述需求、现有资源和必须保留的条件…"
+          }
+          value={text}
+          onChange={(e) => ask(e.target.value)}
+        />
+        <div className="row">
+          <button disabled={!ready} onClick={() => submit(false)}>
+            本机基础检查
+          </button>
+          <button disabled={!ready} onClick={() => submit(true)}>
+            {cfg ? "授权并规划" : "配置模型"}
+          </button>
+        </div>
+        <p>
+          基础检查与 AI 请分任务运行。历史保存在本机，报告可能包含工程信息。
+        </p>
+      </article>
+      <section>
+        <h3>{project?.name || "未绑定工程"}</h3>
+        <button onClick={settings}>{cfg?.model || "模型管理中心"}</button>
+        <h3>禁止修改</h3>
+        {["接线", "固件", "原理图", "PCB", "换件"].map((k) => (
+          <label key={k}>
+            <input
+              type="checkbox"
+              checked={locks.includes(k)}
+              disabled={t?.locks.includes(k)}
+              onChange={() =>
+                lock(
+                  locks.includes(k)
+                    ? locks.filter((x) => x !== k)
+                    : [...locks, k],
+                )
+              }
+            />
+            {k}
+          </label>
+        ))}
+        <h3>资料 · JSON</h3>
+        {["firmware", "module"].map((k, i) => (
+          <label key={k} className="file">
+            {i ? "模块" : "固件"}
+            {files[k] ? "已载入" : ""}
+            <input
+              type="file"
+              accept=".json"
+              onChange={async (e) => {
+                try {
+                  const f = e.target.files?.[0];
+                  if (!f || f.size > 12000) throw Error();
+                  const v = JSON.parse(await f.text());
+                  if (!v || typeof v !== "object" || Array.isArray(v))
+                    throw Error();
+                  add({ ...files, [k]: v });
+                } catch {
+                  say("需要 12 KB 内 JSON 对象");
+                }
+              }}
+            />
+          </label>
+        ))}
+        <h3>单轮调用上限 · 1 至 8</h3>
+        <input
+          type="number"
+          value={limit}
+          min={1}
+          max={8}
+          onChange={(e) => max(+e.target.value)}
+        />
+        <p>Token 预算 · 字节保守估计</p>
+        <input
+          type="number"
+          value={budget}
+          onChange={(e) => cap(+e.target.value)}
+        />
+        {t && (
+          <>
+            <p>
+              请求 {t.calls} 次 · {t.elapsed_ms ?? "—"} ms
+            </p>
+            <p>
+              Token{" "}
+              {t.usage.map((u: any) => u.tokens ?? "未知").join(" / ") || "—"}
+            </p>
+            <h3>检查覆盖</h3>
+            {Object.entries(t.audit || {}).map(([k, v]) => (
+              <div className="row" key={k}>
+                {k}
+                <b>{String(v)}</b>
+              </div>
+            ))}
+          </>
+        )}
+        <p>UNKNOWN 表示证据不足。零异常不构成生产许可。</p>
+      </section>
+    </main>
+  );
+}
+function Report({ r }: any) {
+  const p = r.plan;
+  return (
+    <div className="notice">
+      <h3>
+        {p.title} · {r.status}
+      </h3>
+      <p>
+        {p.scope.join(" + ")}　{p.rationale}
+      </p>
+      <b>{p.modules.join(" → ")}</b>
+      <p>
+        候选 BOM　{p.bom.join("、")}
+        <br />
+        连接　{p.connections.join("、")}
+        <br />
+        供电　{p.power}
+        <br />
+        风险　{p.risks.join("、")}
+        <br />
+        预期变化　{p.changes.join("、")}
+        <br />
+        验收　{p.acceptance.join("、")}
+      </p>
+      <details>
+        <summary>逐项判定与依据 {p.evidence.join(" ")}</summary>
+        <pre>{JSON.stringify(r, null, 2)}</pre>
+      </details>
+    </div>
+  );
+}

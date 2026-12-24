@@ -1,0 +1,109 @@
+// 仅展开文档和读回。禁止保存、编辑、关闭工程。
+const start=Date.now(); let schMs=0,pcbMs=0;
+const p = await eda.dmt_Project.getCurrentProjectInfo();
+if (!p?.uuid) return null;
+const identity = {
+  uuid: p.uuid,
+  name: p.friendlyName,
+  documents: (p.data || []).flatMap((b) =>
+    [
+      b.schematic?.uuid,
+      ...(b.schematic?.page || []).map((v) => v.uuid),
+      b.pcb?.uuid,
+    ].filter(Boolean),
+  ),
+};
+const pages = [],
+  pcbs = [],
+  errors = [];
+async function activate(id) {
+  if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== p.uuid)
+    throw Error("STALE");
+  const ctl = eda.dmt_EditorControl;
+  const tab = await ctl.openDocument(id);
+  if (
+    !tab ||
+    !(await ctl.waitForDocumentReady(tab, 15000)) ||
+    !(await ctl.activateDocument(tab))
+  )
+    throw Error("DOCUMENT");
+}
+for (const b of p.data) {
+  const s = b.schematic;
+  if (s) { const t=Date.now();
+    const parts = [];
+    try {
+      if (!s.page?.length) throw Error("PAGE");
+      for (const page of s.page) {
+        await activate(page.uuid);
+        const ready = await eda.sch_Document.waitForAllDocsConsistent({
+          timeoutMs: 12000,
+        });
+        if (!ready.ok) throw Error("SYNC");
+        for (const c of await eda.sch_PrimitiveComponent.getAll("part")) {
+          const id = c.getState_PrimitiveId();
+          const pins =
+            await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id);
+          parts.push({
+            id,
+            page: page.uuid,
+            ref: c.getState_Designator(),
+            x: c.getState_X(),
+            y: c.getState_Y(),
+            pins: pins.map((t) => ({
+              number: t.getState_PinNumber(),
+              name: t.getState_PinName(),
+            })),
+          });
+        }
+      }
+      const f = await eda.sch_ManufactureData.getNetlistFile(
+        "BoardPilot",
+        "Protel2",
+      );
+      pages.push({ id: s.uuid, name: s.name, parts, netlist: await f.text() });
+    } catch (e) {
+      errors.push({
+        scope: "SCH",
+        id: s.uuid,
+        reason: String(e).slice(0, 160),
+      });
+    }
+  }
+  schMs=Date.now()-start-pcbMs;
+  if (b.pcb) { const t=Date.now();
+    try {
+      await activate(b.pcb.uuid);
+      const parts = (await eda.pcb_PrimitiveComponent.getAll()).map((c) => ({
+        ref: c.getState_Designator(),
+        id: c.getState_PrimitiveId(),
+        x: c.getState_X(),
+        y: c.getState_Y(),
+        layer: c.getState_Layer(),
+        rotation: c.getState_Rotation(),
+        footprint: c.getState_Footprint()?.name,
+      }));
+      const net = JSON.parse(await eda.pcb_Net.getNetlist());
+      if (net.projectId !== p.uuid) throw Error("PCB_ID");
+      pcbs.push({
+        id: b.pcb.uuid,
+        name: b.pcb.name,
+        parts,
+        links: Object.values(net.components).map((c) => ({
+          ref: c.props.Designator,
+          pins: c.pinInfoMap,
+        })),
+      });
+    } catch (e) {
+      errors.push({
+        scope: "PCB",
+        id: b.pcb.uuid,
+        reason: String(e).slice(0, 160),
+      });
+    }
+  }
+}
+const end = await eda.dmt_Project.getCurrentProjectInfo();
+const ids=end?.data?.flatMap(b=>[b.schematic?.uuid,...(b.schematic?.page||[]).map(g=>g.uuid),b.pcb?.uuid].filter(Boolean));
+if(end?.uuid!==p.uuid||end.friendlyName!==identity.name||JSON.stringify(ids)!==JSON.stringify(identity.documents))throw Error("STALE");
+return { identity, pages, pcbs, errors, timings:{schMs,pcbMs:Date.now()-start-schMs} };

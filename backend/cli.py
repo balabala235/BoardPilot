@@ -95,7 +95,7 @@ class CLI:
         ]
 
     def _invoke(self, sid, file):
-        if str(UUID(sid)) != sid or file not in ("identity", "snapshot"):
+        if str(UUID(sid)) != sid or file not in ("identity", "snapshot", "measured"):
             raise Fault("INVALID_SESSION")
         return self._call(
             "invoke", "--session", sid, "--code-file", f"backend/{file}.js"
@@ -115,15 +115,20 @@ class CLI:
     def read(self, sid, expected):
         if self.identity(sid, 4) != expected:
             raise Fault("STALE：工程已切换")
-        data = self._invoke(sid, "snapshot")
-        if (
-            not data
-            or data.get("identity") != expected
-            or self.identity(sid) != expected
-        ):
+
+        def snapshot():
+            a = self._invoke(sid, "measured")
+            if a and "timings" in a:
+                timing = a.pop("timings")
+                if self.events:
+                    self.events[-1]["editor_ms"] = timing
+            return a
+
+        data = snapshot()
+        if not data or data.get("identity") != expected:
             raise Fault("STALE：读取期间工程改变，请刷新")
         # Identity cannot detect edits inside an open document.
-        confirm = self._invoke(sid, "snapshot")
+        confirm = snapshot()
         if confirm != data or self.identity(sid) != expected:
             raise Fault("STALE：两次读回不一致，请在工程稳定后重试")
         return data

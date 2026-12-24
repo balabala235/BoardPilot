@@ -190,20 +190,24 @@ def api(action: str, q: Query):
 
 
 from .providers import router
+
 app.include_router(router)
 
+
 @app.post("/api/tasks/{action}")
-def tasks(action:str,request:Request,v:dict):
+def tasks(action: str, request: Request, v: dict):
     from .providers import nonce
+
     if request.headers.get("x-session") != nonce:
-        return {"error":"请刷新页面"}
+        return {"error": "请刷新页面"}
     try:
         from .agent import dispatch
-        return dispatch(action,v,cache,lock,cli)
+
+        return dispatch(action, v, cache, lock, cli)
     except Fault as exc:
-        return {"error":str(exc)}
+        return {"error": str(exc)}
     except Exception:
-        return {"error":"请求未完成，请检查字段、工程和服务版本"}
+        return {"error": "请求未完成，请检查字段、工程和服务版本"}
 
 
 dist = ROOT / "frontend/dist"
