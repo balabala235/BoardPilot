@@ -176,6 +176,7 @@ def verify(plan, p, f, m, locks, proof):
     check(
         "范围自洽",
         len(plan.scope) == 1
+        or set(plan.scope) == {"不修改", "补证"}
         or not set(plan.scope).intersection({"无解", "不修改", "补证"}),
     )
     check("授权范围", not set(locks).intersection(plan.scope))

@@ -28,3 +28,16 @@ class DC(unittest.TestCase):
     def test_approval(self):
         with self.assertRaises(Fault):
             catalog(None, "", "private", ["public"])
+
+    def test_read_only_can_require_evidence(self):
+        for scope, expected in (
+            (["不修改", "补证"], "PASS"),
+            (["不修改", "PCB"], "FAIL"),
+            (["补证", "固件"], "FAIL"),
+            (["无解", "不修改"], "FAIL"),
+        ):
+            plan = Plan(title="核查", scope=scope, rationale="核查", evidence=[])
+            report = verify(plan, None, {}, {}, [], {})
+            self.assertEqual(report["checks"]["范围自洽"], expected)
+            if expected == "PASS":
+                self.assertNotEqual(report["status"], "PASS")
