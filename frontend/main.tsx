@@ -447,7 +447,8 @@ function App() {
       </header>
       {studio ? (
         <Studio
-          key={sid}
+          request={request}
+          key={sid+token.current}
           configuring={settings}
           feedback={error || busy}
           project={project}
@@ -578,7 +579,7 @@ function App() {
                     {doc && (
                       <>
                         <h3>
-                          器件位置 <small>图元中心 · 点击查看引脚</small>
+                          器件位置示意 <small>图元中心 · 点击查看引脚</small>
                         </h3>
                         <MapView doc={doc} pick={(p) => change(1, p.ref)} />
                       </>

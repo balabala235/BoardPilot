@@ -106,6 +106,64 @@ class CLI:
             "invoke", "--session", sid, "--code-file", f"backend/{file}.js"
         )
 
+    def preview(self, sid, p, q):
+        if str(UUID(sid)) != sid or q.view not in ("image", "open", "3d", "fit"):
+            raise Fault("预览参数无效")
+        sch = next((d for d in p.schematics if d.id == q.doc), None)
+        doc = sch or next((d for d in p.pcbs if d.id == q.doc), None)
+        if not doc or p.evidence.revision != q.revision:
+            raise Fault("STALE：快照或文档不符")
+        if sch and (
+            q.view == "3d" or q.net or q.page not in {c.page for c in sch.parts}
+        ):
+            raise Fault("图页或视图不支持")
+        parts = [c for c in doc.parts if not sch or c.page == q.page]
+        if q.part and q.part not in {c.id for c in parts}:
+            raise Fault("未知器件")
+        if q.net and q.net not in {n.name for n in doc.nets}:
+            raise Fault("未知网络")
+        args = dict(
+            project=p.uuid,
+            doc=doc.id,
+            page=q.page if sch else None,
+            view=q.view,
+            part=q.part,
+            net=q.net,
+        )
+        if (
+            sch
+            and q.view == "fit"
+            and parts
+            and all(c.x != None and c.y != None for c in parts)
+        ):
+            args["bounds"] = [
+                min(c.x for c in parts) - 90,
+                max(c.x for c in parts) + 90,
+                max(c.y for c in parts) + 90,
+                min(c.y for c in parts) - 90,
+            ]
+        result = self._call(
+            "invoke",
+            "--session",
+            sid,
+            "--code-file",
+            "backend/preview.js",
+            "--args",
+            json.dumps(args),
+        )
+        if (
+            not result
+            or result.get("project") != p.uuid
+            or result.get("doc") != doc.id
+            or result.get("target") != (q.page if sch else doc.id)
+        ):
+            raise Fault("STALE：预览身份不符")
+        if q.view in ("image", "fit") and not result.get("png", "").startswith(
+            "data:image/png;base64,iVBOR"
+        ):
+            raise Fault("未获得 PNG")
+        return result
+
     def inspect(self, sid, expected):
         if self.identity(sid) != expected:
             raise Fault("检查前工程已切换")

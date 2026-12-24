@@ -510,3 +510,56 @@ header {
 .studio section label {
   margin-right: 6px;
 }
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.tools select {
+  max-width: 225px;
+}
+.viewer {
+  background: var(--bg);
+  padding: 6px;
+}
+.viewer:fullscreen {
+  padding: 15px;
+  overflow: auto;
+}
+.pan {
+  height: clamp(260px, 52vh, 740px);
+  overflow: auto;
+  cursor: grab;
+  touch-action: none;
+  background: #10151d;
+  margin: 12px 0;
+}
+.viewer:fullscreen .pan {
+  height: 74vh;
+}
+.pan img {
+  max-width: none;
+  display: block;
+}
+.studio section textarea {
+  min-height: 90px;
+  height: 125px;
+}
+.studio section .row {
+  flex-wrap: wrap;
+}
+.studio section input[type="range"] {
+  width: 100%;
+  accent-color: var(--mint);
+}
+.studio article {
+  overflow-wrap: anywhere;
+}
+.studio aside {
+  padding: 12px;
+}
+.studio section {
+  padding: 15px;
+}

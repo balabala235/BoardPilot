@@ -1,0 +1,44 @@
+// 只激活文档、改变视口，不编辑工程。参数由后端对照快照生成。
+const { project, doc, page, view, part, net, bounds } = __CLI__.args;
+const ctl = eda.dmt_EditorControl;
+const p = await eda.dmt_Project.getCurrentProjectInfo();
+if (!p || p.uuid !== project) throw Error("STALE");
+const sch = p.data.find((b) => b.schematic?.uuid === doc)?.schematic;
+const target = sch
+  ? sch.page.find((x) => x.uuid === page)?.uuid
+  : p.data.find((b) => b.pcb?.uuid === doc)?.pcb.uuid;
+if (!target) throw Error("DOCUMENT");
+let tab = await ctl.openDocument(target);
+if (
+  !tab ||
+  !(await ctl.waitForDocumentReady(tab, 15000)) ||
+  !(await ctl.activateDocument(tab))
+)
+  throw Error("TAB");
+if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== project)
+  throw Error("STALE");
+if (view === "3d") {
+  tab = await ctl.openPcb3DPreview(tab);
+  if (!tab || !(await ctl.waitForDocumentReady(tab, 15000))) throw Error("3D");
+  return { project, doc, target, opened: true };
+}
+if (part) {
+  const selection = sch ? eda.sch_SelectControl : eda.pcb_SelectControl;
+  if (!(await selection.doSelectPrimitives(part))) throw Error("SELECT");
+  await ctl.zoomToSelectedPrimitives();
+} else if (sch && bounds) await ctl.zoomToRegion(...bounds, tab);
+else await ctl.zoomToAllPrimitives(tab);
+if (net && !(await eda.pcb_Net.highlightNet(net))) throw Error("HIGHLIGHT");
+if (view === "open") return { project, doc, target, opened: true };
+const blob = await ctl.getCurrentRenderedAreaImage(tab);
+if (!blob || blob.type !== "image/png" || blob.size > 12000000)
+  throw Error("PNG");
+const png = await new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = reject;
+  r.readAsDataURL(blob);
+});
+if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== project)
+  throw Error("STALE");
+return { project, doc, target, png };

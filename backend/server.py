@@ -58,7 +58,7 @@ async def local(request: Request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
     )
     return response
 
@@ -67,6 +67,12 @@ class Query(BaseModel):
     sid: str = ""
     token: str = ""
     task: Task | None = None
+    doc: str = ""
+    revision: str = ""
+    view: str = "image"
+    page: str = ""
+    part: str = ""
+    net: str = ""
 
 
 def run(action, q, record):
@@ -98,6 +104,13 @@ def run(action, q, record):
     p = cache.get("project")
     if not p:
         raise Fault("NO_DATA")
+    if action == "preview":
+        if p.evidence.revision != q.revision:
+            raise Fault("STALE：快照已变化")
+        result = cli.preview(q.sid, p, q)
+        if cli.identity(q.sid) != ident:
+            raise Fault("STALE：工程已切换")
+        return dict(**result, revision=q.revision, captured=now())
     if action == "export":
         fresh = build(cli.read(q.sid, ident))
         if fresh.evidence.revision != p.evidence.revision:
@@ -132,7 +145,15 @@ def run(action, q, record):
 
 @app.post("/api/{action}")
 def api(action: str, q: Query):
-    if action not in {"status", "select", "read", "export", "analyse", "check"}:
+    if action not in {
+        "status",
+        "select",
+        "read",
+        "export",
+        "analyse",
+        "check",
+        "preview",
+    }:
         return JSONResponse({"error": "未知操作"}, 404)
     with lock:
         cli.events.clear()
