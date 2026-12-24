@@ -167,7 +167,16 @@ def verify(plan, p, f, m, locks, proof):
     )
     check("引用存在", all(k in proof for k in plan.evidence) if plan.evidence else None)
     check("引用支持完整结论")
-    check("工程读回", True if p else None)
+    if p is None:
+        for field, label in (
+            ("bom", "候选物料清单"),
+            ("connections", "连接计划"),
+            ("power", "供电说明"),
+        ):
+            check(label + "已填写", True if getattr(plan, field) else None)
+        check("实际器件规格与计算依据")
+    else:
+        check("工程读回", True)
     index = {
         (c.ref, i.number): i.nets
         for d in (p.schematics if p else [])
@@ -306,6 +315,23 @@ def verify(plan, p, f, m, locks, proof):
                 if isinstance(proof.get(k), dict)
             ),
         )
+    if p is None and not f and not m:
+        # 无现有工程与附件时只报告适用的规划检查。
+        for label in (
+            "固件引脚一致",
+            "GPIO独占",
+            "供电余量",
+            "电平标称匹配",
+            "I²C同位号成对命名",
+            "总线资料同段",
+            "接口空闲",
+            "上拉资料",
+            "地址可用",
+            "位号引脚存在",
+            "引脚网络对应",
+        ):
+            if result.get(label) == "UNKNOWN":
+                result.pop(label)
     return dict(
         plan=plan.model_dump(),
         checks=result,

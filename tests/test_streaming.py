@@ -195,3 +195,27 @@ class Transport(unittest.TestCase):
         api.call(self.p, "placeholder-only")
         self.assertEqual(api.registry.stats[""]["listing"], "成功")
         self.assertNotIn("inference", api.registry.stats[""])
+
+    def test_delayed_first_data(self):
+        self.server.delay = 1
+        with (
+            patch.object(api, "FIRST_DATA_SECONDS", 0.5),
+            self.assertRaisesRegex(Fault, "首次响应超时"),
+        ):
+            self.send((200, ": heartbeat\n\n"))
+
+    def test_idle_after_chunk(self):
+        self.server.delay = 1
+        metrics = {}
+        with (
+            patch.object(api, "IDLE_SECONDS", 0.25),
+            self.assertRaisesRegex(Fault, "空闲超时"),
+        ):
+            self.send((200, event(dict(content="{"))), timing=metrics)
+        self.assertIn("first_data_ms", metrics)
+
+    def test_stream_timings(self):
+        metrics = {}
+        self.send((200, answer), timing=metrics)
+        self.assertLessEqual(metrics["header_ms"], metrics["first_data_ms"])
+        self.assertLessEqual(metrics["last_data_ms"], metrics["total_ms"])

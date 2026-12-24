@@ -36,7 +36,13 @@ export function Studio({
       set(x);
       setMode(x.mode);
       lock(x.locks);
-      add({ module: x.module, firmware: x.firmware });
+      add(
+        Object.fromEntries(
+          ["module", "firmware"]
+            .filter((k) => x[k] && Object.keys(x[k]).length > 0)
+            .map((k) => [k, x[k]]),
+        ),
+      );
       if (!x.running) init();
     } catch (e) {
       say(String(e));
@@ -66,7 +72,7 @@ export function Studio({
               ? "，不读取工程"
               : "，按需发送器件、脚号、网络及检查摘要") +
             "，附件 " +
-            Object.keys(files).join("、") +
+            (Object.keys(files).join("、") || "无") +
             "。请勿包含密钥或隐私。",
         )
       )
@@ -107,6 +113,8 @@ export function Studio({
           "## " + r.plan.title,
           r.status,
           r.plan.rationale,
+          "供电与计算 " + r.plan.power,
+          "验收 " + r.plan.acceptance.join("、"),
           ...r.plan.connections,
           "BOM " + r.plan.bom.join("、"),
           "风险 " + r.plan.risks.join("、"),
@@ -184,6 +192,28 @@ export function Studio({
               </div>
             ))}
             <h3>{t.status}</h3>
+            {t.running && t.waiting && (
+              <p role="status">
+                {t.waiting.phase || "准备请求"} · 本次{" "}
+                {Math.floor(t.waiting.elapsed_ms / 1000)} 秒 / {t.model.timeout}{" "}
+                秒
+                {t.waiting.last_data_ms != null &&
+                  " · 距上次数据 " +
+                    Math.max(
+                      0,
+                      Math.floor(
+                        (t.waiting.elapsed_ms - t.waiting.last_data_ms) / 1000,
+                      ),
+                    ) +
+                    " 秒"}
+              </p>
+            )}
+            {t.timings?.map((m: any, i: number) => (
+              <p key={i}>
+                第 {i + 1} 轮 · 响应头 {m.header_ms ?? "—"} ms · 首段{" "}
+                {m.first_data_ms ?? "—"} ms · 总计 {m.total_ms} ms
+              </p>
+            ))}
             {t.running && t.preview && (
               <div className="notice" role="status">
                 生成中 · 未验证
@@ -309,7 +339,12 @@ export function Studio({
                   const f = e.target.files?.[0];
                   if (!f || f.size > 12000) throw Error();
                   const v = JSON.parse(await f.text());
-                  if (!v || typeof v !== "object" || Array.isArray(v))
+                  if (
+                    !v ||
+                    typeof v !== "object" ||
+                    Array.isArray(v) ||
+                    !Object.keys(v).length
+                  )
                     throw Error();
                   add({ ...files, [k]: v });
                 } catch {

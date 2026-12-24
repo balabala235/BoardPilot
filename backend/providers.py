@@ -10,6 +10,8 @@ from fastapi.responses import JSONResponse
 from .cli import ROOT, Fault
 from .model import settings
 
+FIRST_DATA_SECONDS = 210
+IDLE_SECONDS = 75
 BASE = {
     "OpenAI": "https://api.openai.com/v1",
     "DeepSeek": "https://api.deepseek.com",
@@ -95,11 +97,11 @@ class Registry:
                 p["output"] = v.get("output", "auto")
                 if p["output"] not in ("auto", "stream", "plain"):
                     raise ValueError()
-                p["timeout"] = int(v.get("timeout", 45))
+                p["timeout"] = int(v.get("timeout", 300))
                 if (
                     not p["name"]
                     or p["provider"] not in BASE
-                    or not 3 <= p["timeout"] <= 120
+                    or not 3 <= p["timeout"] <= 300
                 ):
                     raise ValueError()
                 old = items.get(i, {})
@@ -193,6 +195,7 @@ def call(
     retry=None,
     guard=lambda: None,
     progress=lambda _: None,
+    timing=None,
 ):
     from .streaming import decode, failure, NeedsStream, interruptible
 
@@ -205,11 +208,26 @@ def call(
         raise Fault("请填写型号")
     start = time.monotonic()
     deadline = start + (timeout or p["timeout"])
+    metrics = timing if timing is not None else {}
+    last = None
 
     def check():
         guard()
-        if time.monotonic() >= deadline:
-            raise Fault("请求超时")
+        now = time.monotonic()
+        if now >= deadline:
+            raise Fault("请求超时：已达单次总时限")
+        if last is None and now - start >= FIRST_DATA_SECONDS:
+            raise Fault("首次响应超时：210 秒未收到有效数据")
+        if last is not None and now - last >= IDLE_SECONDS:
+            raise Fault("流式空闲超时：75 秒无有效数据")
+
+    def received():
+        nonlocal last
+        check()
+        last = time.monotonic()
+        ms = round((last - start) * 1000)
+        metrics.setdefault("first_data_ms", ms)
+        metrics.update(last_data_ms=ms, phase="接收模型输出")
 
     with registry.lock:
         i = registry.state["default"]
@@ -229,17 +247,22 @@ def call(
     def record_first(response):
         if messages:
             stat["first"] = round((time.monotonic() - start) * 1000)
+            metrics.update(header_ms=stat["first"], phase="等待首个有效数据")
 
     try:
         headers = {"Authorization": "Bearer " + key} if key else {}
         for attempt in range(2):
             check()
-            with httpx.Client(
-                trust_env=False,
-                timeout=max(0.01, deadline - time.monotonic()),
-                follow_redirects=False,
-                event_hooks={"response": [record_first]},
-            ) as client:
+            metrics.update(phase="等待响应头", stream=streaming)
+            with (
+                interruptible(check) as bind,
+                httpx.Client(
+                    trust_env=False,
+                    timeout=max(0.01, deadline - time.monotonic()),
+                    follow_redirects=False,
+                    event_hooks={"request": [bind], "response": [record_first]},
+                ) as client,
+            ):
                 stat["calls"] = stat.get("calls", 0) + 1
                 if not messages:
                     r = client.get(
@@ -273,8 +296,9 @@ def call(
                         if r.status_code != 200:
                             r.read()
                             failure(r.status_code, r.text, key)
-                        with interruptible(r, check):
-                            out, tokens = decode(r, local, key, stat, check, progress)
+                        out, tokens = decode(
+                            r, local, key, stat, check, progress, received
+                        )
                     stat["streaming"] = "已接收完整流"
                 else:
                     r = client.post(url, headers=headers, json=body)
@@ -289,6 +313,7 @@ def call(
                             retry()
                             streaming = True
                             continue
+                    received()
                     if key and key in r.text:
                         raise Fault("响应包含敏感内容，已拒收")
                     a = r.json()
@@ -329,13 +354,15 @@ def call(
     except Fault:
         raise
     except httpx.TimeoutException:
-        raise Fault("请求超时") from None
+        check()
+        raise Fault("请求超时：网络等待超限") from None
     except httpx.HTTPError:
         raise Fault("网络中断或连接失败，未采纳结果") from None
     except Exception:
         raise Fault("响应格式或协议不兼容") from None
     finally:
-        stat["ms" if messages else "list_ms"] = round((time.monotonic() - start) * 1000)
+        metrics["total_ms"] = round((time.monotonic() - start) * 1000)
+        stat["ms" if messages else "list_ms"] = metrics["total_ms"]
 
 
 @router.post("/api/local/{action}")

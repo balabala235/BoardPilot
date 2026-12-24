@@ -51,10 +51,23 @@ def failure(status, text, key):
 
 
 @contextmanager
-def interruptible(response, guard):
+def interruptible(guard):
     """在同步客户端等待下一块时也响应取消和总时限。"""
-    network = response.extensions.get("network_stream")
-    sock = network.get_extra_info("socket") if network else None
+    sock = None
+
+    def trace(name, info):
+        nonlocal sock
+        if name.endswith(("connect_tcp.complete", "start_tls.complete")):
+            stream = info.get("return_value")
+            if stream:
+                sock = stream.get_extra_info("socket")
+        if name.endswith("send_request_headers.started"):
+            guard()
+
+    def bind(request):
+        request.extensions["trace"] = trace
+        guard()
+
     stopped = threading.Event()
     error = []
 
@@ -74,7 +87,7 @@ def interruptible(response, guard):
     worker = threading.Thread(target=watch, daemon=True)
     worker.start()
     try:
-        yield
+        yield bind
     finally:
         stopped.set()
         worker.join()
@@ -128,7 +141,7 @@ def preview(raw, key):
     return value[:1000]
 
 
-def decode(response, local, key, stats, guard, progress):
+def decode(response, local, key, stats, guard, progress, received=lambda: None):
     pieces = []
     tool = ""
     args = ""
@@ -148,6 +161,13 @@ def decode(response, local, key, stats, guard, progress):
             raise Fault("流式事件格式异常")
         if obj.get("error") or obj.get("type") == "error":
             failure(None, line, key)
+        if (
+            obj.get("choices")
+            or obj.get("message")
+            or obj.get("done")
+            or obj.get("usage")
+        ):
+            received()
         if local:
             part = obj.get("message") or {}
             if obj.get("done") is True:

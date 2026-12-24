@@ -62,7 +62,7 @@ export function Models({ close }: { close: () => void }) {
           provider: "OpenAI",
           base: data.bases.OpenAI,
           model: "",
-          timeout: 45,
+          timeout: 300,
         },
       );
       list(data.models || []);
@@ -118,7 +118,7 @@ export function Models({ close }: { close: () => void }) {
                 provider: "OpenAI",
                 base: all.bases.OpenAI,
                 model: "",
-                timeout: 45,
+                timeout: 300,
               })
             }
           >
@@ -167,7 +167,7 @@ export function Models({ close }: { close: () => void }) {
             base: "接口根地址",
             model: "模型名称",
             key: "API Key",
-            timeout: "超时（秒）",
+            timeout: "总时限（3–300 秒）",
           }).map(([k, v]) => (
             <label key={k}>
               {v}
