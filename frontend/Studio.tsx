@@ -17,7 +17,8 @@ export function Studio({
     [msg, say] = useState(""),
     [locks, lock] = useState<string[]>([]),
     [files, add] = useState<any>({}),
-    [limit, max] = useState(4),
+    [preset, presetTo]=useState("标准分析"),
+    [limit, max] = useState(5),
     [budget, cap] = useState(40000);
   async function init() {
     try {
@@ -107,6 +108,7 @@ export function Studio({
         ...t.turns,
         "## 保护范围",
         t.locks.join("、"),
+        ...(t.partial?[t.partial.title,t.partial.reason,t.partial.pending,t.partial.resume,JSON.stringify(t.partial.checks)]:[]),
         "## 待确认",
         ...t.questions,
         ...t.reports.flatMap((r: any) => [
@@ -221,17 +223,11 @@ export function Studio({
                 {t.preview}
               </div>
             )}
-            {t.steps
-              .filter(
-                (s: any) =>
-                  s.summary || s.preferences.length || s.constraints.length,
-              )
-              .map((s: any, i: number) => (
-                <p key={i}>
-                  模型解读 · {s.summary}　约束 {s.constraints.join(" · ")}　偏好{" "}
-                  {s.preferences.join(" · ")}
-                </p>
-              ))}
+            {!!t.steps.length&&<div className="notice">
+               <b>模型解读</b> {t.steps.at(-1).summary}
+               {["constraints","preferences"].map((k,i)=><p key={k}>{i?"偏好":"约束"} · {Array.from(new Set(t.steps.flatMap((x:any)=>x[k]))).join("、")||"未提取"}</p>)}
+            </div>}
+            {t.partial&&<div role="alert"><b>{t.partial.title}</b><p>{t.partial.pending}</p><p>未核实 {t.partial.unknown.join("、")}</p>{t.partial.resume}</div>}
             {t.events.map((e: any, i: number) => (
               <div key={i} className="evidence">
                 {e.time.slice(11, 19)} UTC　{e.message}
@@ -354,6 +350,9 @@ export function Studio({
             />
           </label>
         ))}
+        <h3>任务预算</h3>
+        <select aria-label="任务预算" value={preset} onChange={e=>{const k=e.target.value;presetTo(k);const v=({快速分析:[3,20000],标准分析:[5,40000],深度分析:[8,80000]} as Record<string,number[]>)[k];if(v){max(v[0]);cap(v[1])}}}>{["快速分析","标准分析","深度分析","自定义"].map(k=><option key={k}>{k}</option>)}</select>
+        <details open={preset==="自定义"}><summary>高级设置 · 至多 {limit} 次</summary>
         <h3>单轮调用上限 · 1 至 8</h3>
         <input
           type="number"
@@ -362,12 +361,12 @@ export function Studio({
           max={8}
           onChange={(e) => max(+e.target.value)}
         />
-        <p>Token 预算 · 字节保守估计</p>
+        <p>Token 预算 · 服务用量优先，无统计时估算</p>
         <input
           type="number"
           value={budget}
           onChange={(e) => cap(+e.target.value)}
-        />
+        /></details>{t?.allocation&&<details><summary>用量与预留</summary>已计 {t.allocation.spent??"—"} / {t.allocation.user} · 末轮预留 {t.allocation.reserved} · 费用未知<pre>{JSON.stringify(t.usage,null,2)}</pre></details>
         {t && (
           <>
             <p>

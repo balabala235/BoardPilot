@@ -26,7 +26,16 @@ class Plan(Strict):
     changes: list[str] = []
 
 
+class ReadOp(Strict):
+    action: str
+    query: str = Field(default="", max_length=128)
+    offset: int = Field(default=0, ge=0)
+    params: dict = {}
+
+
 class Step(Strict):
+    requests: list[ReadOp] = Field(default=[], max_length=6)
+    params: dict = {}
     action: str
     query: str = Field(default="", max_length=128)
     offset: int = Field(default=0, ge=0)
@@ -38,6 +47,14 @@ class Step(Strict):
 
 
 TOOLS = dict(
+    list_components="器件目录",
+    components="多个位号以逗号分隔，含规格和连接",
+    connectivity="全网端点或网络名",
+    subcircuit="局部电路，输入网络或位号",
+    details="官方检查项目",
+    context="初始证据",
+    category="器件位号前缀",
+    batch="requests内至多6个独立只读查询",
     summary="文档统计",
     component="位号查型号封装",
     pins="位号查引脚和网",

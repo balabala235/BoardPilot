@@ -179,6 +179,11 @@ def decode(response, local, key, stats, guard, progress, received=lambda: None):
                     tokens = obj["prompt_eval_count"] + obj["eval_count"]
         else:
             usage = obj.get("usage") or {}
+            cached = (usage.get("prompt_tokens_details") or {}).get(
+                "cached_tokens", usage.get("prompt_cache_hit_tokens")
+            )
+            if type(cached) == int:
+                stats["cached"] = cached
             if type(usage.get("total_tokens")) == int:
                 tokens = usage["total_tokens"]
             if not obj.get("choices"):

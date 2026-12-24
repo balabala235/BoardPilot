@@ -291,6 +291,7 @@ def call(
                     ] = limit
                 url = base + ("/api/chat" if local else "/chat/completions")
                 if streaming:
+                    stat.pop("cached", None)
                     stat["streaming"] = "本次未完成"
                     with client.stream("POST", url, headers=headers, json=body) as r:
                         if r.status_code != 200:
@@ -299,6 +300,7 @@ def call(
                         out, tokens = decode(
                             r, local, key, stat, check, progress, received
                         )
+                    metrics["cached"] = stat.get("cached")
                     stat["streaming"] = "已接收完整流"
                 else:
                     r = client.post(url, headers=headers, json=body)
