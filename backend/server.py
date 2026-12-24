@@ -244,7 +244,15 @@ def main():
         try:
             sock.bind(("127.0.0.1", 8765))
         except OSError:
-            sock.bind(("127.0.0.1", 0))
+            # Windows 动态端口可能落在浏览器禁止访问的端口上。
+            for port in range(8766, 8866):
+                try:
+                    sock.bind(("127.0.0.1", port))
+                    break
+                except OSError:
+                    continue
+            else:
+                raise SystemExit("本机 8765 至 8865 端口均无法绑定")
         host = "127.0.0.1:" + str(sock.getsockname()[1])
         url = "http://" + host
         print("BoardPilot", url, " Ctrl+C 退出", flush=True)
