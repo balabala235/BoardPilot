@@ -38,6 +38,19 @@ def probe(p, context):
             raise Fault("快照失效，请重新读取")
 
 
+def inspection(rows):
+    result = {}
+    for row in rows:
+        if row["type"] == "sch":
+            issues = row.get("issues")
+            if isinstance(issues, list):
+                result["原理图官方警告及错误合计"] = len(issues)
+                result["原理图无报告项"] = "FAIL" if issues else "PASS"
+        elif row["type"] == "pcb" and type(row.get("passed")) is bool:
+            result["官方 DRC"] = "PASS" if row["passed"] else "FAIL"
+    return result
+
+
 def run(t, p, context, cfg, key, cancel):
     started = time.monotonic()
     budget = t["budget"]
@@ -49,11 +62,36 @@ def run(t, p, context, cfg, key, cancel):
             raise Fault("任务超时")
 
     try:
+        rows = []
+        if (
+            p
+            and t["mode"] == "工程审查"
+            and len(p.schematics) <= 1
+            and len(p.pcbs) <= 1
+        ):
+            event(t, "调用官方原理图及 PCB 检查")
+            cache, lock, cli, sid, token = context
+            with lock:
+                if (
+                    not token
+                    or token != cache.get("token")
+                    or sid != cache.get("sid")
+                    or cache.get("project") != p
+                ):
+                    raise Fault("工程已切换")
+                try:
+                    rows = cli.inspect(sid, cache["identity"])
+                except Fault:
+                    event(t, "官方检查未取得可靠结果，保留 UNKNOWN")
+            guard()
         if p:
             event(t, "复核绑定及双次读回")
             probe(p, context)
         guard()
         t["audit"] = audit(p)
+        if rows:
+            t["audit"].update(inspection(rows))
+            t["evidence"]["official"] = dict(tool="EDA", time=now(), data=rows)
         event(t, "已检查采集范围，未覆盖项保留 UNKNOWN")
         if t.get("firmware") or t.get("module"):
             from .design import Plan
@@ -214,7 +252,11 @@ def run(t, p, context, cfg, key, cancel):
                         raise Fault("已提交候选均不可行，请补证或调整需求")
                     event(t, "候选被拒绝，反馈原因并请求重新规划")
             else:
-                result = query(step, p, t["firmware"], t["module"])
+                result = (
+                    t["audit"]
+                    if step.action == "checks"
+                    else query(step, p, t["firmware"], t["module"])
+                )
             encoded = json.dumps(result, ensure_ascii=False)
             if len(encoded) > 6000:
                 raise Fault("查询过大，请缩小范围")

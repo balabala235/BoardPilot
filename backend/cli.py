@@ -95,11 +95,24 @@ class CLI:
         ]
 
     def _invoke(self, sid, file):
-        if str(UUID(sid)) != sid or file not in ("identity", "snapshot", "measured"):
+        if str(UUID(sid)) != sid or file not in (
+            "identity",
+            "snapshot",
+            "measured",
+            "inspect",
+        ):
             raise Fault("INVALID_SESSION")
         return self._call(
             "invoke", "--session", sid, "--code-file", f"backend/{file}.js"
         )
+
+    def inspect(self, sid, expected):
+        if self.identity(sid) != expected:
+            raise Fault("检查前工程已切换")
+        result = self._invoke(sid, "inspect")
+        if not result or result.get("identity") != expected:
+            raise Fault("检查工程不符")
+        return result["checks"]
 
     def identity(self, sid, attempts=1):
         for i in range(attempts):

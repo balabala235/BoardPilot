@@ -71,6 +71,17 @@ class Rules(unittest.TestCase):
         self.plan.existing_refs = ["NOT_IN_DOCUMENT"]
         self.assertEqual(self.check()["既有位号存在"], "FAIL")
 
+    def test_official(self):
+        self.assertEqual(agent.inspection([dict(type="pcb", passed=None)]), {})
+        r = agent.inspection(
+            [
+                dict(type="sch", issues=[dict(type="warn")]),
+                dict(type="pcb", passed=True),
+            ]
+        )
+        self.assertEqual(r["官方 DRC"], "PASS")
+        self.assertEqual(r["原理图无报告项"], "FAIL")
+
     def test_page(self):
         self.p.resources = [dict(ref=str(i)) for i in range(120)]
         self.assertEqual(
