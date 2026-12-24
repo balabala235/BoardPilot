@@ -6,8 +6,7 @@ import os
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
-import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from .cli import Fault
 
@@ -91,50 +90,29 @@ class Chat:
             "缺少地址、供电、上拉或接线证据时请求补证。结构为"
             + json.dumps(schema, ensure_ascii=False)
         )
-        request = dict(
+        from .providers import call
+
+        # 旧入口仅授权一次，不静默追加请求。沿用环境变量的授权范围。
+        output = os.getenv("BOARDPILOT_OUTPUT", "auto")
+        profile = dict(
+            provider="Ollama" if local else "自定义",
+            base=base,
             model=cfg["model"],
-            stream=False,
-            messages=[
+            timeout=60,
+            output=output,
+        )
+        text, tokens = call(
+            profile,
+            "" if local else os.environ["BOARDPILOT_KEY"],
+            [
                 dict(role="system", content=system),
                 dict(role="user", content=json.dumps(packet, ensure_ascii=False)),
             ],
+            limit=1500,
         )
-        headers = {}
-        if local:
-            request["format"] = schema
-        else:
-            request["response_format"] = {"type": "json_object"}
-            headers["Authorization"] = "Bearer " + os.environ["BOARDPILOT_KEY"]
         try:
-            with httpx.Client(
-                timeout=60, trust_env=False, follow_redirects=False
-            ) as client:
-                r = client.post(
-                    base + ("/api/chat" if local else "/chat/completions"),
-                    json=request,
-                    headers=headers,
-                )
-                r.raise_for_status()
-                data = r.json()
-            if local:
-                text = data["message"]["content"]
-                usage = dict(
-                    input=data.get("prompt_eval_count"), output=data.get("eval_count")
-                )
-            else:
-                text = data["choices"][0]["message"]["content"]
-                usage = data.get("usage")
-            return Answer.model_validate_json(text), dict(tokens=usage, cost=None)
-        except httpx.HTTPError:
-            raise Fault("MODEL_HTTP：模型连接失败，请检查地址、授权和超时") from None
-        except (
-            ValueError,
-            ValidationError,
-            KeyError,
-            IndexError,
-            TypeError,
-            AttributeError,
-        ):
+            return Answer.model_validate_json(text), dict(tokens=tokens, cost=None)
+        except ValueError:
             raise Fault("MODEL_FORMAT：响应不符合方案结构，未采纳") from None
 
 

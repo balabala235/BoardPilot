@@ -44,7 +44,7 @@ export function Studio({
   }
   useEffect(() => {
     if (t?.running) {
-      const interval = setTimeout(() => load(t.id), 950);
+      const interval = setTimeout(() => load(t.id), 400);
       return () => clearTimeout(interval);
     }
   }, [t]);
@@ -184,6 +184,13 @@ export function Studio({
               </div>
             ))}
             <h3>{t.status}</h3>
+            {t.running && t.preview && (
+              <div className="notice" role="status">
+                生成中 · 未验证
+                <br />
+                {t.preview}
+              </div>
+            )}
             {t.steps
               .filter(
                 (s: any) =>

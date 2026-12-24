@@ -109,21 +109,27 @@ class Models(unittest.TestCase):
         with self.assertRaisesRegex(Fault, "CONSENT"):
             analyse(build(fixture()), Task(question="read"), Chat())
 
-    @patch("backend.model.httpx.Client")
+    @patch("backend.providers.httpx.Client")
     def test_invalid(self, client):
         os.environ.update(BOARDPILOT_MODEL="test")
+        client.return_value.__enter__.return_value.post.return_value.status_code = 200
         client.return_value.__enter__.return_value.post.return_value.json.return_value = {
-            "message": {"content": "bad"}
+            "done": True,
+            "message": {"content": "bad"},
         }
         with self.assertRaisesRegex(Fault, "MODEL_FORMAT"):
             Chat().complete({})
 
-    @patch("backend.model.httpx.Client")
+    @patch("backend.providers.httpx.Client")
     def test_readonly(self, client):
         os.environ.update(BOARDPILOT_MODEL="test")
         post = client.return_value.__enter__.return_value.post
         content = '{"goal":"x","constraints":[],"missing":[],"options":[{"plan":"a","scope":["PCB"],"risks":[],"evidence":["R0"]}],"recommendation":0,"reason":"a"}'
-        post.return_value.json.return_value = {"message": {"content": content}}
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {
+            "done": True,
+            "message": {"content": content},
+        }
         result = analyse(
             build(fixture()), Task(question="扩展", locks=["PCB"], consent=True), Chat()
         )

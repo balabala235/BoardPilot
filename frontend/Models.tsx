@@ -43,7 +43,13 @@ export function Models({ close }: { close: () => void }) {
       if (
         ["list", "test"].includes(action) &&
         (!all.active ||
-          !consent(all.active, "仅模型列表请求或 JSON 探测，无工程或附件"))
+          !consent(
+            all.active,
+            "仅模型列表请求或 JSON 探测，无工程或附件。" +
+              (action === "test" && v.maxCalls === 2
+                ? "若要求流式，最多 2 次请求"
+                : "仅 1 次请求"),
+          ))
       )
         return;
       say("处理中…");
@@ -70,6 +76,7 @@ export function Models({ close }: { close: () => void }) {
               : "已完成",
       );
     } catch (e) {
+      if (action === "list" || action === "test") set(await api("local/init"));
       say(String(e));
     }
   }
@@ -144,6 +151,17 @@ export function Models({ close }: { close: () => void }) {
               <option key={k}>{k}</option>
             ))}
           </select>
+          <label>
+            输出模式
+            <select
+              value={form.output || "auto"}
+              onChange={(e) => edit({ ...form, output: e.target.value })}
+            >
+              <option value="auto">自动选择</option>
+              <option value="stream">流式输出</option>
+              <option value="plain">非流式输出</option>
+            </select>
+          </label>
           {Object.entries({
             name: "配置名称",
             base: "接口根地址",
@@ -191,7 +209,16 @@ export function Models({ close }: { close: () => void }) {
             <button
               key={k}
               disabled={!all.selected || form.id !== all.selected}
-              onClick={() => act(k, { active: all.active, consent: true })}
+              onClick={() =>
+                act(k, {
+                  active: all.active,
+                  consent: true,
+                  maxCalls:
+                    k === "test" && (all.active?.output || "auto") === "auto"
+                      ? 2
+                      : 1,
+                })
+              }
             >
               {i ? "测试已保存模型" : "获取已保存接口的列表"}
             </button>
@@ -202,8 +229,25 @@ export function Models({ close }: { close: () => void }) {
         </p>
         {all.items.map((x: any) => (
           <div key={x.id}>
-            {x.name} · {x.stats.state || "未验证"} · {x.stats.calls || 0} 次 ·{" "}
-            {x.stats.ms ?? "—"} ms · {x.stats.tokens ?? "—"} tokens
+            <h3>
+              {x.name} · 请求 {x.stats.calls || 0} 次
+            </h3>
+            <div>
+              模型列表 {x.stats.listing || "未验证"} · {x.stats.list_ms ?? "—"}{" "}
+              ms
+            </div>
+            <div>
+              基础推理 {x.stats.inference || "未验证"} · 流式{" "}
+              {x.stats.streaming || "未验证"}
+            </div>
+            <div>
+              工具调用 {x.stats.tools || "未验证"} · 结构化输出{" "}
+              {x.stats.structured || "未验证"}
+            </div>
+            <div>
+              首次响应（响应头） {x.stats.first ?? "—"} ms · 完整请求{" "}
+              {x.stats.ms ?? "—"} ms · {x.stats.tokens ?? "—"} Token
+            </div>
           </div>
         ))}
       </div>

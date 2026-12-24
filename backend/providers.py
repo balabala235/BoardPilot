@@ -92,6 +92,9 @@ class Registry:
                 p = {k: v[k].strip() for k in ("name", "provider", "model", "base")}
                 p["base"] = p["base"].rstrip("/")
                 validate(p["base"])
+                p["output"] = v.get("output", "auto")
+                if p["output"] not in ("auto", "stream", "plain"):
+                    raise ValueError()
                 p["timeout"] = int(v.get("timeout", 45))
                 if (
                     not p["name"]
@@ -149,6 +152,7 @@ class Registry:
                 timeout=60,
                 base=(os.getenv("BOARDPILOT_URL") or BASE["Ollama"]).rstrip("/"),
                 name="环境变量",
+                output=os.getenv("BOARDPILOT_OUTPUT", "auto"),
             ), os.getenv("BOARDPILOT_KEY", "") if env["remote"] else ""
 
     def public(self):
@@ -179,7 +183,19 @@ router = APIRouter()
 nonce = secrets.token_urlsafe()
 
 
-def call(p, key, messages=None, limit=800, timeout=None):
+def call(
+    p,
+    key,
+    messages=None,
+    limit=800,
+    timeout=None,
+    *,
+    retry=None,
+    guard=lambda: None,
+    progress=lambda _: None,
+):
+    from .streaming import decode, failure, NeedsStream, interruptible
+
     base = p["base"]
     validate(base)
     local = p["provider"] == "Ollama"
@@ -188,76 +204,138 @@ def call(p, key, messages=None, limit=800, timeout=None):
     if messages and not p["model"]:
         raise Fault("请填写型号")
     start = time.monotonic()
+    deadline = start + (timeout or p["timeout"])
+
+    def check():
+        guard()
+        if time.monotonic() >= deadline:
+            raise Fault("请求超时")
+
     with registry.lock:
         i = registry.state["default"]
+        if i and any(
+            registry.state["items"][i].get(k) != p.get(k)
+            for k in ("provider", "base", "model", "name")
+        ):
+            i = ""
         stat = registry.stats.setdefault(i, {"calls": 0})
-        stat["calls"] += 1
-        stat["state"] = "失败"
+    mode = p.get("output", "auto")
+    streaming = mode == "stream" or mode == "auto" and stat.get("required", False)
+    field = "inference" if messages else "listing"
+    stat[field] = "失败"
+    if messages:
+        stat.update(first=None, tokens=None, structured="未验证")
+
+    def record_first(response):
+        if messages:
+            stat["first"] = round((time.monotonic() - start) * 1000)
+
     try:
-        with httpx.Client(
-            trust_env=False, timeout=timeout or p["timeout"], follow_redirects=False
-        ) as client:
-            headers = {"Authorization": "Bearer " + key} if key else {}
-            if not messages:
-                r = client.get(
-                    base + ("/api/tags" if local else "/models"), headers=headers
-                )
-            else:
-                body = dict(model=p["model"], messages=messages, stream=False)
+        headers = {"Authorization": "Bearer " + key} if key else {}
+        for attempt in range(2):
+            check()
+            with httpx.Client(
+                trust_env=False,
+                timeout=max(0.01, deadline - time.monotonic()),
+                follow_redirects=False,
+                event_hooks={"response": [record_first]},
+            ) as client:
+                stat["calls"] = stat.get("calls", 0) + 1
+                if not messages:
+                    r = client.get(
+                        base + ("/api/tags" if local else "/models"), headers=headers
+                    )
+                    if r.status_code != 200:
+                        failure(r.status_code, r.text, key)
+                    a = r.json()
+                    names = [
+                        str(x["name" if local else "id"])[:120]
+                        for x in a["models" if local else "data"][:500]
+                    ]
+                    if key and any(key in x for x in names):
+                        raise Fault("响应包含敏感内容")
+                    stat[field] = "成功"
+                    return names, None
+                body = dict(model=p["model"], messages=messages, stream=streaming)
                 if local:
                     body.update(format="json", options={"num_predict": limit})
                 else:
-                    body.update(
-                        response_format={"type": "json_object"},
-                        **{
-                            (
-                                "max_completion_tokens"
-                                if p["provider"] == "OpenAI"
-                                else "max_tokens"
-                            ): limit
-                        },
-                    )
-                r = client.post(
-                    base + ("/api/chat" if local else "/chat/completions"),
-                    headers=headers,
-                    json=body,
-                )
-            if r.status_code != 200:
-                raise Fault("HTTP " + str(r.status_code))
-            if key and key in r.text:
-                raise Fault("响应包含敏感内容，已拒收")
-            a = r.json()
-            if not messages:
-                out = [
-                    str(x["name" if local else "id"])[:120]
-                    for x in a["models" if local else "data"][:500]
-                ]
-                tokens = None
-            else:
-                out = (
-                    a["message"]["content"]
-                    if local
-                    else a["choices"][0]["message"]["content"]
-                )
-                tokens = (
-                    a.get("prompt_eval_count", 0) + a.get("eval_count", 0)
-                    if local
-                    else (a.get("usage") or {}).get("total_tokens")
-                )
+                    body["response_format"] = {"type": "json_object"}
+                    body[
+                        "max_completion_tokens"
+                        if p["provider"] == "OpenAI"
+                        else "max_tokens"
+                    ] = limit
+                url = base + ("/api/chat" if local else "/chat/completions")
+                if streaming:
+                    stat["streaming"] = "本次未完成"
+                    with client.stream("POST", url, headers=headers, json=body) as r:
+                        if r.status_code != 200:
+                            r.read()
+                            failure(r.status_code, r.text, key)
+                        with interruptible(r, check):
+                            out, tokens = decode(r, local, key, stat, check, progress)
+                    stat["streaming"] = "已接收完整流"
+                else:
+                    r = client.post(url, headers=headers, json=body)
+                    if r.status_code != 200:
+                        try:
+                            failure(r.status_code, r.text, key)
+                        except NeedsStream:
+                            stat["required"] = True
+                            if attempt or mode != "auto" or retry is None:
+                                raise
+                            check()
+                            retry()
+                            streaming = True
+                            continue
+                    if key and key in r.text:
+                        raise Fault("响应包含敏感内容，已拒收")
+                    a = r.json()
+                    if a.get("error"):
+                        failure(None, r.text, key)
+                    if local:
+                        if (
+                            a.get("done") is not True
+                            or a.get("done_reason") == "length"
+                        ):
+                            raise Fault("非流式响应不完整")
+                        out = a["message"]["content"]
+                        tokens = a.get("prompt_eval_count", 0) + a.get("eval_count", 0)
+                    else:
+                        choice = a["choices"][0]
+                        if choice.get("finish_reason") not in (None, "stop"):
+                            raise Fault("非流式响应被截断或不完整")
+                        out = choice["message"]["content"]
+                        tokens = (a.get("usage") or {}).get("total_tokens")
+                check()
+                if not isinstance(out, str) or not out.strip():
+                    raise Fault("空响应")
+                if key and key in out:
+                    raise Fault("响应包含敏感内容，已拒收")
                 if type(tokens) != int or tokens <= 0:
                     tokens = None
-                if not isinstance(out, str):
-                    raise ValueError()
-            stat.update(state="成功", tokens=tokens)
-            return out, tokens
+                stat.update(inference="成功", tokens=tokens)
+                try:
+                    parsed = json.loads(out)
+                    if key and key in json.dumps(parsed, ensure_ascii=False):
+                        raise Fault("响应包含敏感内容，已拒收")
+                    stat["structured"] = (
+                        "JSON 对象通过" if isinstance(parsed, dict) else "未通过"
+                    )
+                except ValueError:
+                    stat["structured"] = "未通过"
+                return out, tokens
     except Fault:
         raise
     except httpx.TimeoutException:
         raise Fault("请求超时") from None
+    except httpx.HTTPError:
+        raise Fault("网络中断或连接失败，未采纳结果") from None
     except Exception:
-        raise Fault("连接失败或协议不兼容") from None
+        raise Fault("响应格式或协议不兼容") from None
     finally:
-        stat["ms"] = round((time.monotonic() - start) * 1000)
+        stat["ms" if messages else "list_ms"] = round((time.monotonic() - start) * 1000)
 
 
 @router.post("/api/local/{action}")
@@ -275,10 +353,23 @@ def manage(action: str, request: Request, v: dict):
             if action == "list":
                 extra["models"] = call(p, key)[0]
             else:
+
+                def allow_retry():
+                    if v.get("maxCalls") != 2 or registry.current() != (p, key):
+                        raise Fault("服务要求流式生成，请改用流式或授权额外一次请求")
+
                 raw, _ = call(
-                    p, key, [dict(role="user", content='Return JSON {"ok":true}')], 64
+                    p,
+                    key,
+                    [dict(role="user", content='Return JSON {"ok":true}')],
+                    64,
+                    retry=allow_retry,
                 )
-                if json.loads(raw).get("ok") is not True:
+                if (
+                    registry.stats.get(registry.state["default"], {}).get("structured")
+                    != "JSON 对象通过"
+                    or json.loads(raw).get("ok") is not True
+                ):
                     raise Fault("未通过 JSON 测试")
         else:
             registry.update(action, v)
