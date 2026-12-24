@@ -1,3 +1,4 @@
+import {Models} from "./Models";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -783,34 +784,7 @@ function App() {
           ))}
         </div>
       )}
-      {settings && (
-        <div className="shade">
-          <div className="dialog">
-            <button onClick={() => configure(false)}>
-              <X size={16} />
-            </button>
-            <h2>本机设置</h2>
-            <p>
-              {status?.version || "EDA 未连接"}
-              <br />
-              模型 · {model?.model || "未配置"}
-            </p>
-            <p>
-              配置由启动终端管理。修改后重新启动。CLI 自动发现失败时，请设置
-              BOARDPILOT_CLI 为专业版可执行文件路径。
-            </p>
-            <h3>本地 Ollama</h3>
-            <p>
-              使用本地已下载模型，将 BOARDPILOT_MODEL 设置为其名称。默认地址为
-              127.0.0.1:11434。禁止使用云端转发模型。
-            </p>
-            <p>
-              远程接口需显式授权。请参阅
-              docs/installation.md，不要将密钥输入任务或上传文件。
-            </p>
-          </div>
-        </div>
-      )}
+      {settings && <Models close={()=>configure(false)}/>}
     </>
   );
 }
