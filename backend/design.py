@@ -17,6 +17,8 @@ class Plan(Strict):
     modules: list[str] = []
     bom: list[str] = []
     connections: list[str] = []
+    existing_refs: list[str] = []
+    address: int | None = Field(default=None, ge=8, le=119)
     pins: dict[str, str] = {}
     power: str = ""
     risks: list[str] = []
@@ -135,6 +137,27 @@ def verify(plan, p, f, m, locks, proof):
     def check(label, ok=None):
         result[label] = "UNKNOWN" if ok is None else ("PASS" if ok else "FAIL")
 
+    refs = {c.ref for d in (p.schematics + p.pcbs if p else []) for c in d.parts}
+    if plan.existing_refs:
+        check("既有位号存在", set(plan.existing_refs) <= refs if refs else None)
+        check(
+            "引用覆盖位号",
+            all(
+                any(
+                    r.get("ref") == ref
+                    for k in plan.evidence
+                    if isinstance(proof.get(k), dict)
+                    for r in proof[k].get("matches", [])
+                    if isinstance(r, dict)
+                )
+                for ref in plan.existing_refs
+            ),
+        )
+    check(
+        "范围自洽",
+        len(plan.scope) == 1
+        or not set(plan.scope).intersection({"无解", "不修改", "补证"}),
+    )
     check("授权范围", not set(locks).intersection(plan.scope))
     check(
         "方案完整",
@@ -212,7 +235,18 @@ def verify(plan, p, f, m, locks, proof):
         pair
         and isinstance(bus, str)
         and bus == m.get("bus")
-        and bus not in ("", "未知", "待定", "不确定")
+        and bus.strip().lower()
+        not in (
+            "",
+            "未知",
+            "待定",
+            "不确定",
+            "unknown",
+            "tbd",
+            "待确认",
+            "n/a",
+            "待核实",
+        )
         and f.get("connector") == ref
     )
     check("总线资料同段", True if same else None)
@@ -225,11 +259,35 @@ def verify(plan, p, f, m, locks, proof):
     def valid(x):
         return type(x) == int and 8 <= x <= 119
 
-    addr = m.get("address")
+    def address(v):
+        return (
+            int(v, 16)
+            if isinstance(v, str) and re.fullmatch(r"0[xX][a-fA-F0-9]{1,2}", v)
+            else v
+        )
+
+    addr = address(m.get("address"))
     used = f.get("occupied_addresses")
-    known = same and valid(addr) and isinstance(used, list) and all(map(valid, used))
-    check("地址可用", addr not in used if known else None)
+    if isinstance(used, list):
+        used = list(map(address, used))
     choices = m.get("selectable_addresses")
+    if isinstance(choices, list):
+        choices = list(map(address, choices))
+    if plan.address is not None and plan.address != addr:
+        check(
+            "地址调整有依据",
+            plan.address in choices
+            if isinstance(choices, list) and all(map(valid, choices))
+            else None,
+        )
+        addr = plan.address
+    known = same and valid(addr) and isinstance(used, list) and all(map(valid, used))
+    check(
+        "地址可用",
+        addr not in used
+        if known and result.get("地址调整有依据", "PASS") == "PASS"
+        else None,
+    )
     alternatives = (
         [x for x in choices if valid(x) and x not in used]
         if known and addr in used and isinstance(choices, list)

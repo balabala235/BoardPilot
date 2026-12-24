@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { api, consent } from "./Models";
-export function Studio({ sid, token, project, settings, browse }: any) {
+export function Studio({
+  sid,
+  token,
+  project,
+  settings,
+  browse,
+  configuring,
+  feedback,
+}: any) {
   const [mode, setMode] = useState("从零设计"),
     [text, ask] = useState(""),
     [t, set] = useState<any>(),
@@ -20,8 +28,8 @@ export function Studio({ sid, token, project, settings, browse }: any) {
     }
   }
   useEffect(() => {
-    init();
-  }, []);
+    if (!configuring) init();
+  }, [configuring]);
   async function load(id: string) {
     try {
       const x = await api("tasks/get", { id });
@@ -147,6 +155,7 @@ export function Studio({ sid, token, project, settings, browse }: any) {
       <article>
         <div className="eyebrow">BOARDPILOT　 /　只读工作台</div>
         <h2>设计与工程决策</h2>
+        {feedback && <p role="status">{feedback}</p>}
         <div className="row">
           {["从零设计", "智能改版", "工程审查"].map((x) => (
             <button
@@ -175,6 +184,17 @@ export function Studio({ sid, token, project, settings, browse }: any) {
               </div>
             ))}
             <h3>{t.status}</h3>
+            {t.steps
+              .filter(
+                (s: any) =>
+                  s.summary || s.preferences.length || s.constraints.length,
+              )
+              .map((s: any, i: number) => (
+                <p key={i}>
+                  模型解读 · {s.summary}　约束 {s.constraints.join(" · ")}　偏好{" "}
+                  {s.preferences.join(" · ")}
+                </p>
+              ))}
             {t.events.map((e: any, i: number) => (
               <div key={i} className="evidence">
                 {e.time.slice(11, 19)} UTC　{e.message}
@@ -212,7 +232,14 @@ export function Studio({ sid, token, project, settings, browse }: any) {
               </p>
             ))}
             {t.reports.map((r: any, i: number) => (
-              <Report key={i} r={r} />
+              <div key={i}>
+                {r.status === "FAIL"
+                  ? "已拒绝"
+                  : i === 0
+                    ? "优先复核 · 未授权实施"
+                    : "备选"}
+                <Report r={r} />
+              </div>
             ))}
             <details>
               <summary>工具证据与提案记录</summary>

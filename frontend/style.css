@@ -503,3 +503,10 @@ footer .ok {
 header {
   gap: 9px;
 }
+
+.studio .file {
+  grid-template-columns: 74px minmax(0, 1fr);
+}
+.studio section label {
+  margin-right: 6px;
+}

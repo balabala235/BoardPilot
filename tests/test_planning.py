@@ -55,6 +55,22 @@ class Rules(unittest.TestCase):
         self.assertEqual(a["checks"]["地址可用"], "FAIL")
         self.assertEqual(a["checks"]["引用含目标接口"], "FAIL")
 
+    def test_adjust(self):
+        self.p.resources = [dict(ref="X7", kind="I²C", nets=["SDA", "SCL"])]
+        f = dict(bus="a", connector="X7", occupied_addresses=["0x16"])
+        m = dict(bus="a", connector="X7", address="0x16", selectable_addresses=[23])
+        self.assertEqual(self.check(f, m)["地址可用"], "FAIL")
+        self.plan.address = 23
+        self.assertEqual(self.check(f, m)["地址可用"], "PASS")
+        self.plan.address = 24
+        self.assertEqual(self.check(f, m)["地址调整有依据"], "FAIL")
+        f["bus"] = m["bus"] = " 未知 "
+        self.assertEqual(self.check(f, m)["地址可用"], "UNKNOWN")
+
+    def test_false_reference(self):
+        self.plan.existing_refs = ["NOT_IN_DOCUMENT"]
+        self.assertEqual(self.check()["既有位号存在"], "FAIL")
+
     def test_page(self):
         self.p.resources = [dict(ref=str(i)) for i in range(120)]
         self.assertEqual(

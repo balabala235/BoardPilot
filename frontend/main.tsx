@@ -72,8 +72,6 @@ type Status = {
 };
 const tabs = ["工程概览", "元器件", "网络", "接口线索", "基础检查"];
 const icons = [PanelLeft, Cpu, Network, Cable, ScanLine];
-const sample =
-  "我想给当前电路板增加一个 IMU 姿态传感器，保留已有外设和两路串口，请分析是否需要修改电路板。";
 const fmt = (s: string) =>
   new Date(s).toLocaleTimeString("zh-CN", { hour12: false });
 function MapView({ doc, pick }: { doc: Doc; pick: (p: Part) => void }) {
@@ -127,12 +125,8 @@ function App() {
     [idx, docAt] = useState(0),
     [search, filter] = useState(""),
     [focus, pick] = useState("");
-  const [settings, configure] = useState(false),
-    [question, ask] = useState(""),
-    [ai, answer] = useState(""),
-    [locks, lock] = useState<string[]>([]);
-  const [files, attach] = useState<Record<string, object>>({}),
-    [logOpen, expand] = useState(false);
+  const [settings, configure] = useState(false);
+  const [logOpen, expand] = useState(false);
   const token = useRef(""),
     active = useRef(false),
     generation = useRef(0);
@@ -149,8 +143,7 @@ function App() {
     project?.resources.length,
     project?.diagnostics.length,
   ];
-  const d = project?.diagnostics || [],
-    model = status?.model;
+  const d = project?.diagnostics || [];
   const match = (s: string) =>
     s.toLowerCase().includes(search.trim().toLowerCase());
   function change(i: number, key = "") {
@@ -161,7 +154,7 @@ function App() {
   function clear() {
     generation.current++;
     setProject(undefined);
-    answer("");
+
     docAt(0);
     change(0);
     token.current = "";
@@ -246,9 +239,6 @@ function App() {
   }, [project, sid]);
   function read(id: string) {
     run("绑定并读取工程", async () => {
-      attach({});
-      lock([]);
-      ask("");
       clear();
       setSid(id);
       if (!id) return;
@@ -457,7 +447,9 @@ function App() {
       </header>
       {studio ? (
         <Studio
-          key={sid + String(settings)}
+          key={sid}
+          configuring={settings}
+          feedback={error || busy}
           project={project}
           sid={sid}
           token={token.current}
