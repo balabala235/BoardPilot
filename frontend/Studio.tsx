@@ -7,10 +7,13 @@ export function Studio({
   project,
   settings,
   browse,
+  sessions,
   request,
   configuring,
   feedback,
 }: any) {
+  const [library, lib] = useState(""),
+    [words, allow] = useState("");
   const [view, pane] = useState("任务"),
     [n, docAt] = useState(0),
     [fold, toggle] = useState(false),
@@ -64,6 +67,13 @@ export function Studio({
   }, [t]);
   async function submit(ai: boolean) {
     try {
+      const public_keywords =
+        mode === "从零设计" && library
+          ? words
+              .split(/[,，]/)
+              .map((x) => x.trim())
+              .filter(Boolean)
+          : [];
       const active = (await api("local/init")).active;
       if (ai && !active) {
         settings();
@@ -78,15 +88,19 @@ export function Studio({
             " 次，需求和追问、锁定条件" +
             (mode === "从零设计"
               ? "，不读取工程"
-              : "，按需发送器件、脚号、网络及检查摘要") +
+              : "，发送脱敏文档索引、器件及规格、坐标、脚号、网络及检查摘要") +
             "，附件 " +
             (Object.keys(files).join("、") || "无") +
+            "。允许发给官方库及模型的公开关键词：" +
+            public_keywords.join("、") +
             "。请勿包含密钥或隐私。",
         )
       )
         return;
       const a = await api("tasks/start", {
         ...files,
+        library,
+        public_keywords,
         mode,
         text,
         locks,
@@ -132,6 +146,7 @@ export function Studio({
           r.status,
           r.plan.rationale,
           "供电与计算 " + r.plan.power,
+          "独立复算 " + JSON.stringify(r.calculation ?? "无"),
           "验收 " + r.plan.acceptance.join("、"),
           ...r.plan.connections,
           "BOM " + r.plan.bom.join("、"),
@@ -150,6 +165,8 @@ export function Studio({
   }
   function reset() {
     pane("任务");
+    lib("");
+    allow("");
     set(undefined);
     lock([]);
     ask("");
@@ -518,6 +535,33 @@ export function Studio({
             />
           </label>
         ))}
+        {mode === "从零设计" && (
+          <details>
+            <summary>公开器件检索授权</summary>
+            <p>
+              只向系统库发送下列公开词，器件资料可返回模型。选择 CLI
+              会话不读取其工程。
+            </p>
+            <select
+              aria-label="器件库会话"
+              value={library}
+              onChange={(e) => lib(e.target.value)}
+            >
+              <option value="">不授权</option>
+              {sessions.map((x: any) => (
+                <option key={x.id} value={x.id}>
+                  {x.label} · {x.id.slice(0, 6)}
+                </option>
+              ))}
+            </select>
+            <textarea
+              aria-label="公开检索词"
+              value={words}
+              onChange={(e) => allow(e.target.value)}
+              placeholder="仅公开词，逗号分隔，最多10条"
+            />
+          </details>
+        )}
         <h3>任务预算</h3>
         <select
           aria-label="任务预算"
@@ -599,6 +643,12 @@ function Report({ r }: any) {
       <p>
         {p.scope.join(" + ")}　{p.rationale}
       </p>
+      {r.calculation && (
+        <details open>
+          <summary>独立计算 · {r.calculation.status}</summary>
+          <pre>{JSON.stringify(r.calculation, null, 2)}</pre>
+        </details>
+      )}
       <b>{p.modules.join(" → ")}</b>
       <p>
         候选 BOM　{p.bom.join("、")}

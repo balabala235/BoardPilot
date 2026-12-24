@@ -44,6 +44,7 @@ def components(p):
                 pins=[[i.number, i.name, i.nets] for i in c.pins],
                 xy=[c.x, c.y],
                 layer=c.layer,
+                attributes=c.specs,
             )
 
 
@@ -171,7 +172,10 @@ def lookup(op, p, t):
                 match = (
                     q.casefold()
                     in pack(
-                        [r[x] for x in ("model", "footprint", "pins", "ref")]
+                        [
+                            r[x]
+                            for x in ("model", "footprint", "pins", "attributes", "ref")
+                        ]
                     ).casefold()
                 )
             else:
@@ -214,13 +218,13 @@ def batch(step, p, t, cache, external=None):
             for obj in results
             if isinstance(obj, dict)
             for r in obj.get("matches", [])
-            if isinstance(r, dict)
+            if isinstance(r, dict) and "ref" in r
         ],
     ), hits
 
 
 def budget_state(t, messages, left, seconds):
-    predicted = estimate(pack(messages)) + 1500
+    predicted = estimate(pack(messages)) + 2400
     reserve = predicted + 1200
     final = (
         t["calls"] + 1 >= t["limit"]

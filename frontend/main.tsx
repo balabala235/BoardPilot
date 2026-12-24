@@ -447,8 +447,9 @@ function App() {
       </header>
       {studio ? (
         <Studio
+          sessions={status?.sessions || []}
           request={request}
-          key={sid+token.current}
+          key={sid + token.current}
           configuring={settings}
           feedback={error || busy}
           project={project}

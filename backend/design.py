@@ -8,6 +8,7 @@ from pydantic import Field
 
 
 class Plan(Strict):
+    calculation: dict = {}
     title: str = Field(min_length=1)
     scope: list[
         Literal["不修改", "接线", "固件", "原理图", "PCB", "换件", "补证", "无解"]
@@ -47,6 +48,8 @@ class Step(Strict):
 
 
 TOOLS = dict(
+    catalog="query 仅选已授权公开词，查询官方器件候选，不证明可采购",
+    calculate="直流稳态，params: v电源、vf压降、i目标、r单颗阻值带单位，n串联数量，tol_pct电阻误差%，band_pct目标允许偏差%，rated额定功率、max_i允许电流、available供电余量、source依据",
     list_components="器件目录",
     components="多个位号以逗号分隔，含规格和连接",
     connectivity="全网端点或网络名",
@@ -349,7 +352,19 @@ def verify(plan, p, f, m, locks, proof):
         ):
             if result.get(label) == "UNKNOWN":
                 result.pop(label)
+    calc = None
+    if plan.calculation:
+        from .electrical import calculate
+
+        try:
+            calc = calculate(plan.calculation)
+            result["指定电气条件"] = calc["status"]
+            result["规格实证"] = "UNKNOWN"
+        except Fault as exc:
+            calc = {"error": str(exc)}
+            result["电气参数合法"] = "FAIL"
     return dict(
+        calculation=calc,
         plan=plan.model_dump(),
         checks=result,
         alternatives=alternatives,

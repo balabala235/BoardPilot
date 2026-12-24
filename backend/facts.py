@@ -44,6 +44,7 @@ class Component(BaseModel):
     model: str | None = None
     footprint: str | None = None
     pins: list[Pin] = []
+    specs: dict[str, str] = {}
 
 
 class Connection(BaseModel):
@@ -190,6 +191,21 @@ def build(data):
                     attr = props.get(c.ref, {})
                     c.footprint = attr.get("FOOTPRINT") or None
                     c.model = attr.get("PARTTYPE") or None
+                    c.specs = {
+                        k: attr[k]
+                        for k in (
+                            "Value",
+                            "Power(Watts)",
+                            "Tolerance",
+                            "Voltage - Forward(Vf)",
+                            "Forward Current",
+                            "Supplier Part",
+                            "Color",
+                        )
+                        if attr.get(k)
+                        and len(attr[k]) < 65
+                        and not re.search(r"[\\/:@]", attr[k])
+                    }
                     if not c.model:
                         note("MODEL", c.ref, "缺少型号")
                 if not c.footprint:
