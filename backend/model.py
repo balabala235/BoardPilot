@@ -218,9 +218,7 @@ def analyse(project, task: Task, provider: Provider):
         missing.append("同值地址冲突，需核实总线段和地址配置")
     if not answer.options[answer.recommendation].evidence:
         missing.append("推荐方案缺少可定位工程引用")
-    if not project.schematics or any(
-        d.code.endswith("_ERROR") for d in project.diagnostics
-    ):
+    if not project.schematics or project.blocked:
         missing.append("完整的工程读回")
     rejected = [
         i for i, opt in enumerate(answer.options) if set(opt.scope) & set(task.locks)

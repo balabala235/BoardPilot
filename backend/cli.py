@@ -22,7 +22,7 @@ def now():
 
 
 class CLI:
-    def __init__(self, path=None, timeout=50):
+    def __init__(self, path=None, timeout=125):
         self.exe = (
             path
             or os.getenv("BOARDPILOT_CLI")
@@ -34,7 +34,9 @@ class CLI:
 
     def _call(self, *args, plain=False):
         start = time.monotonic()
-        event = dict(time=now(), operation=args[0], args=list(args), status="ERROR")
+        event = dict(time=now(), operation=args[0], status="ERROR")
+        if "--code-file" in args:
+            event["script"] = args[args.index("--code-file") + 1]
         try:
             if not self.exe or not Path(self.exe).is_file():
                 raise Fault("CLI_MISSING：未发现专业版，请检查 BOARDPILOT_CLI")
@@ -103,7 +105,13 @@ class CLI:
         ):
             raise Fault("INVALID_SESSION")
         return self._call(
-            "invoke", "--session", sid, "--code-file", f"backend/{file}.js"
+            "invoke",
+            "--session",
+            sid,
+            "--code-file",
+            f"backend/{file}.js",
+            "--timeout",
+            str(min(110000, max(1, int(self.timeout * 1000) - 5000))),
         )
 
     def preview(self, sid, p, q):
@@ -170,6 +178,10 @@ class CLI:
         result = self._invoke(sid, "inspect")
         if not result or result.get("identity") != expected:
             raise Fault("检查工程不符")
+        if result.get("error") in ("SYNC", "INACTIVE"):
+            raise Fault(
+                result["error"] + "：原理图检查未就绪，请确认图页激活和同步状态"
+            )
         return result["checks"]
 
     def identity(self, sid, attempts=1):
@@ -195,14 +207,56 @@ class CLI:
                     self.events[-1]["editor_ms"] = timing
             return a
 
-        data = snapshot()
-        if not data or data.get("identity") != expected:
-            raise Fault("STALE：读取期间工程改变，请刷新")
-        # Identity cannot detect edits inside an open document.
-        confirm = snapshot()
-        if confirm != data or self.identity(sid) != expected:
-            raise Fault("STALE：两次读回不一致，请在工程稳定后重试")
-        return data
+        good = None
+        for attempt in range(2):
+            pair = []
+            transient = set()
+            for _ in range(2):
+                data = snapshot()
+                if not data or data.get("identity") != expected:
+                    raise Fault("STALE：读取期间工程或文档身份改变，请刷新")
+                pair.append(data)
+                for err in data.get("errors", []):
+                    reason = str(err.get("reason", ""))
+                    if reason in (
+                        "Error: SYNC",
+                        "Error: DOCUMENT",
+                        "Error: INACTIVE",
+                        "SYNC",
+                        "DOCUMENT",
+                        "INACTIVE",
+                    ):
+                        transient.add((err["scope"], reason.split()[-1]))
+                        if self.events:
+                            self.events[-1]["read_error"] = reason.split()[-1]
+                    elif "STALE" in reason or "PCB_ID" in reason:
+                        raise Fault("STALE：文档身份不符，请重新绑定")
+                if not data.get("errors"):
+                    if good is not None and good != data:
+                        raise Fault("STALE：两次读回内容不一致，请在工程稳定后重试")
+                    good = data
+            if self.identity(sid) != expected:
+                raise Fault("STALE：工程身份改变，请重新绑定")
+            if not transient:
+                if pair[0] != pair[1]:
+                    raise Fault("STALE：两次读回覆盖不一致，请重新读取")
+                return pair[0]
+            if attempt:
+                scopes = "、".join(sorted({kind for kind, _ in transient}))
+                if any(reason == "INACTIVE" for _, reason in transient):
+                    raise Fault(
+                        f"INACTIVE：{scopes} 编辑器暂不可用，请激活原理图后重新读取"
+                    )
+                if any(reason == "SYNC" for _, reason in transient):
+                    raise Fault(
+                        f"SYNC：{scopes} 同步未完成，已重试一次，请等待编辑器同步后重新读取"
+                    )
+                raise Fault(f"NOT_READY：{scopes} 文档未就绪，请确认图页可以正常打开")
+            if self.events:
+                self.events[-1]["retry"] = True
+            time.sleep(1)
+            if self.identity(sid) != expected:
+                raise Fault("STALE：等待期间工程改变，已停止重试")
 
 
 if __name__ == "__main__":

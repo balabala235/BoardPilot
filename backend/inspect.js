@@ -21,16 +21,22 @@ async function activate(id) {
   const tab = await ctl.openDocument(id);
   if (
     !tab ||
-    !(await ctl.waitForDocumentReady(tab, 15000)) ||
-    !(await ctl.activateDocument(tab))
+    !(await ctl.activateDocument(tab)) ||
+    !(await ctl.waitForDocumentReady(tab, 15000))
   )
     throw Error("DOCUMENT");
+  const focus = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  if (focus?.uuid !== id || focus.parentProjectUuid !== p.uuid) throw Error("STALE");
 }
 const checks = [];
+if (p.data.filter(b=>b.schematic || b.pcb).length !== 1 || p.data.some(b=>b.schematic && b.schematic.page?.length !== 1))
+  throw Error("UNSUPPORTED_SCOPE");
 for (const board of p.data) {
   const page = board.schematic?.page?.[0];
   if (page) {
     await activate(page.uuid);
+    const ready = await eda.sch_Document.waitForAllDocsConsistent({timeoutMs:30000});
+    if (!ready.ok) return {identity, error:ready.timeout ? "SYNC" : "INACTIVE"};
     const issues = await eda.sch_Drc.check(true, false, true);
     checks.push({type:"sch", id:page.uuid, issues});
   }
@@ -40,5 +46,7 @@ for (const board of p.data) {
     checks.push({type:"pcb", id:board.pcb.uuid, passed});
   }
 }
-if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== p.uuid) throw Error("STALE");
+const end = await eda.dmt_Project.getCurrentProjectInfo();
+const ids = end?.data?.flatMap(b=>[b.schematic?.uuid,...(b.schematic?.page||[]).map(g=>g.uuid),b.pcb?.uuid].filter(Boolean));
+if (end?.uuid !== p.uuid || JSON.stringify(ids)!==JSON.stringify(identity.documents)) throw Error("STALE");
 return {identity, checks};

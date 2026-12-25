@@ -61,6 +61,8 @@ def prepare(p, t, rows):
     cap = min(6500, max(300, t["budget"] // 5))
     base = dict(
         checks=checks,
+        coverage="禁止合并判定" if p.blocked else "仅已读文档",
+        diagnostics=sorted({d.code for d in p.diagnostics}),
         documents={key: [len(d.parts), len(d.nets)] for key, d in documents(p)},
         modules=dict(Counter(x["kind"] for x in p.resources)),
     )
@@ -184,10 +186,12 @@ def lookup(op, p, t):
                 rows.append(r)
     else:
         raise Fault("未注册只读工具")
-    out = dict(matches=rows[op.offset : op.offset + 10], total=len(rows))
-    if not rows and p:
+    out = dict(
+        matches=rows[op.offset : op.offset + 10], total=len(rows), offset=op.offset
+    )
+    if not out["matches"] and p:
         out.update(
-            hint="可查位号、型号、封装、脚名和网络；用 list_components 分页",
+            hint="本页未命中，不证明不存在。网名区分大小写，可用 list_components 分页",
             refs=list(dict.fromkeys(r["ref"] for r in components(p)))[:12],
         )
     return out
@@ -197,10 +201,12 @@ def batch(step, p, t, cache, external=None):
     ops = step.requests if step.action == "batch" else [step]
     if not ops:
         raise Fault("空批量请求")
+    if any(op.params and op.action != "calculate" for op in ops):
+        raise Fault("仅 calculate 接受计算参数")
     results = []
     hits = 0
     for op in ops:
-        key = pack([op.action, op.query.strip().casefold(), op.offset, op.params])
+        key = pack([op.action, op.query.strip(), op.offset, op.params])
         if key in cache:
             hits += 1
         else:
@@ -213,18 +219,36 @@ def batch(step, p, t, cache, external=None):
         return results[0], hits
     return dict(
         results=results,
+        total=sum(
+            len(obj["matches"]) if isinstance(obj.get("matches"), list) else 1
+            for obj in results
+        ),
         matches=[
             r
-            for obj in results
-            if isinstance(obj, dict)
+            for op, obj in zip(ops, results)
+            if op.action not in ("firmware", "module")
             for r in obj.get("matches", [])
             if isinstance(r, dict) and "ref" in r
         ],
     ), hits
 
 
+def predict(t, messages):
+    # 同任务取已观测到的最大偏差，按整轮用量保守预留。无法约束服务端计费。
+    factor = max(
+        [1.0]
+        + [
+            u["tokens"] / u["estimated"]
+            for turn in [t, *t.get("previous", [])]
+            for u in turn.get("usage", [])
+            if u.get("tokens") and u.get("estimated")
+        ]
+    )
+    return math.ceil((estimate(pack(messages)) + 2400) * factor)
+
+
 def budget_state(t, messages, left, seconds):
-    predicted = estimate(pack(messages)) + 2400
+    predicted = predict(t, messages)
     reserve = predicted + 1200
     final = (
         t["calls"] + 1 >= t["limit"]
@@ -235,6 +259,8 @@ def budget_state(t, messages, left, seconds):
     return dict(
         user=t["budget"],
         remaining=left,
+        exceeded=left < 0,
+        spent=t["budget"] - left,
         estimated_next=predicted,
         reserved=0 if final else reserve,
         final=final,
@@ -243,6 +269,9 @@ def budget_state(t, messages, left, seconds):
 
 def incomplete(t, reason):
     t["status"] = reason
+    t["reports"] = []
+    t["delivery"] = "partial"
+    t["questions"] = []
     if t.get("mode") != "工程审查":
         return
     t["partial"] = dict(

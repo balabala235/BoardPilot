@@ -61,6 +61,7 @@ class Net(BaseModel):
 class Schematic(BaseModel):
     id: str
     name: str
+    page_ids: list[str] = []
     parts: list[Component]
     nets: list[Net]
     source: str = "原理图图元 + Protel2"
@@ -80,6 +81,18 @@ class Project(BaseModel):
     diagnostics: list[Diagnostic] = []
     resources: list[dict] = []
     state: State = "KNOWN"
+
+    @property
+    def blocked(self):
+        """缺封装/型号不抹掉可信端点。缺文档、空读、歧义和冲突禁止聚合。"""
+        return (
+            self.state == "CONFLICT"
+            or any(
+                d.code not in {"MODEL", "PACKAGE", "PCB_ABSENT", "SCH_ABSENT"}
+                for d in self.diagnostics
+            )
+            or not (self.schematics or self.pcbs)
+        )
 
 
 def parse(text):
@@ -149,8 +162,25 @@ def build(data):
 
     for err in data["errors"]:
         note(err["scope"] + "_ERROR", err["id"], "文档读取失败，请检查同步状态")
+    if (
+        data.get("board_count", 1) != 1
+        or max(len(data["pages"]), len(data["pcbs"])) > 1
+    ):
+        note("MULTIBOARD", project.name, "仅支持单板核验，多板或多文档请分别读取")
+    observed = []
     for section, kind in [("pages", Schematic), ("pcbs", PCB)]:
         for raw in data[section]:
+            observed.append(raw["id"])
+            pages = raw.get("page_ids", [])
+            observed.extend(pages)
+            if kind is Schematic and (
+                len(pages) > 1 or len({c.get("page") for c in raw["parts"]}) > 1
+            ):
+                note("MULTIPAGE", raw["id"], "多页原理图仅可浏览，不合并判断")
+            if "page_ids" in raw and (
+                not pages or any(c.get("page") not in pages for c in raw["parts"])
+            ):
+                note("PAGE_ID", raw["id"], "图页身份不符", "CONFLICT")
             props, groups = {}, defaultdict(list)
             if kind is Schematic:
                 props, groups = parse(raw["netlist"])
@@ -164,12 +194,23 @@ def build(data):
                                 )
                             )
             parts = [Component(**c) for c in raw["parts"]]
+            if not parts or not groups:
+                note("EMPTY", raw["id"], "器件或网络为空，无法确认覆盖范围")
             refs = {c.ref: c for c in parts}
+            if len({c.id for c in parts}) != len(parts) or any(
+                not c.id.strip() or not c.ref.strip() for c in parts
+            ):
+                note("OBJECT", raw["id"], "图元身份缺失或重复", "CONFLICT")
             if len(refs) != len(parts):
                 raise Fault("重复位号或多单元器件，暂不合并")
             for ref in props.keys() - refs.keys():
                 note("REF", ref, "网表位号无对应图元", "CONFLICT")
             if kind is PCB:
+                linked = [item["ref"] for item in raw["links"]]
+                if len(linked) != len(set(linked)) or set(linked) != refs.keys():
+                    note(
+                        "LINKS", raw["id"], "PCB 网表与图元位号无法逐一对应", "CONFLICT"
+                    )
                 for item in raw["links"]:
                     if item["ref"] in refs:
                         refs[item["ref"]].pins = [
@@ -214,6 +255,17 @@ def build(data):
                     note("PINS", c.ref, "未获取引脚")
                 for pin in c.pins:
                     key = (c.ref, pin.number)
+                    if (
+                        key in seen
+                        or not pin.number.strip()
+                        or len(index[key]) != len(set(index[key]))
+                    ):
+                        note(
+                            "PIN_ID",
+                            "-".join(key),
+                            "引脚缺失、重复或端点重复",
+                            "CONFLICT",
+                        )
                     seen.add(key)
                     pin.nets = sorted(set(index.get(key, [])))
                     if len(pin.nets) > 1:
@@ -234,6 +286,7 @@ def build(data):
                         if matches:
                             project.resources.append(
                                 dict(
+                                    doc="SCH" + str(len(project.schematics) + 1),
                                     ref=c.ref,
                                     kind=label,
                                     nets=matches,
@@ -243,8 +296,15 @@ def build(data):
                             )
             for key in index.keys() - seen:
                 note("ENDPOINT", "-".join(key), "网表端点未在图元中找到", "CONFLICT")
-            doc = kind(id=raw["id"], name=raw["name"], parts=parts, nets=nets)
+            doc = kind(
+                id=raw["id"], name=raw["name"], page_ids=pages, parts=parts, nets=nets
+            )
             (project.pcbs if kind is PCB else project.schematics).append(doc)
+    if not data["errors"] and (
+        sorted(observed) != sorted(project.documents)
+        or len(set(observed)) != len(observed)
+    ):
+        note("DOCUMENTS", project.name, "文档清单不匹配或身份重复", "CONFLICT")
     for docs, code in [(project.pcbs, "PCB"), (project.schematics, "SCH")]:
         if not docs and not any(d.code == code + "_ERROR" for d in project.diagnostics):
             note(code + "_ABSENT", project.name, "工程未包含此类文档")

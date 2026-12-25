@@ -84,13 +84,15 @@ def audit(p):
         "机械与丝印": "UNKNOWN",
     }
     for label, docs in [("原理图", p.schematics), ("PCB", p.pcbs)]:
-        out[label] = "PASS" if docs else "UNKNOWN"
+        out[label] = "PASS" if docs and not p.blocked else "UNKNOWN"
+    if p.blocked:
+        out["文档覆盖与端点唯一性"] = "FAIL" if p.state == "CONFLICT" else "UNKNOWN"
     parts = [c for d in p.schematics for c in d.parts]
     out["封装字段齐全"] = (
         ("PASS" if all(c.footprint for c in parts) else "FAIL") if parts else "UNKNOWN"
     )
     out["跨层同名网络端点"] = "UNKNOWN"
-    if len(p.schematics) == len(p.pcbs) == 1:
+    if not p.blocked and len(p.schematics) == len(p.pcbs) == 1:
 
         def endpoints(d):
             return {(n.name, e.ref, e.pin) for n in d.nets for e in n.endpoints}
@@ -151,27 +153,34 @@ def query(step, p, f, m):
     return dict(matches=rows[step.offset : step.offset + 10], total=len(rows))
 
 
+def cited_rows(plan, proof):
+    for key in plan.evidence:
+        item = proof.get(key)
+        if isinstance(item, dict):
+            for row in item.get("matches", []) + item.get("related", []):
+                if isinstance(row, dict):
+                    yield row
+
+
 def verify(plan, p, f, m, locks, proof):
     result = {}
 
     def check(label, ok=None):
         result[label] = "UNKNOWN" if ok is None else ("PASS" if ok else "FAIL")
 
-    refs = {c.ref for d in (p.schematics + p.pcbs if p else []) for c in d.parts}
+    usable = p is not None and not p.blocked
+    cited = list(cited_rows(plan, proof))
+    refs = {c.ref for d in (p.schematics + p.pcbs if usable else []) for c in d.parts}
     if plan.existing_refs:
         check("既有位号存在", set(plan.existing_refs) <= refs if refs else None)
         check(
             "引用覆盖位号",
             all(
-                any(
-                    r.get("ref") == ref
-                    for k in plan.evidence
-                    if isinstance(proof.get(k), dict)
-                    for r in proof[k].get("matches", [])
-                    if isinstance(r, dict)
-                )
+                any(r.get("ref") == ref and r.get("doc") for r in cited)
                 for ref in plan.existing_refs
-            ),
+            )
+            if usable
+            else None,
         )
     check(
         "范围自洽",
@@ -179,7 +188,9 @@ def verify(plan, p, f, m, locks, proof):
         or set(plan.scope) == {"不修改", "补证"}
         or not set(plan.scope).intersection({"无解", "不修改", "补证"}),
     )
-    check("授权范围", not set(locks).intersection(plan.scope))
+    check("声明范围未触碰锁定类别", not set(locks).intersection(plan.scope))
+    # 模型声明与引用编号均不授予操作权限。本产品没有写入口。
+    check("实际改动范围与授权")
     check(
         "方案完整",
         True
@@ -197,10 +208,10 @@ def verify(plan, p, f, m, locks, proof):
             check(label + "已填写", True if getattr(plan, field) else None)
         check("实际器件规格与计算依据")
     else:
-        check("工程读回", True)
+        check("工程读回", True if usable else False if p.state == "CONFLICT" else None)
     index = {
         (c.ref, i.number): i.nets
-        for d in (p.schematics if p else [])
+        for d in (p.schematics if usable else [])
         for c in d.parts
         for i in c.pins
     }
@@ -254,7 +265,7 @@ def verify(plan, p, f, m, locks, proof):
     pair = next(
         (
             r
-            for r in (p.resources if p else [])
+            for r in (p.resources if usable else [])
             if r["ref"] == ref and r["kind"] == "I²C" and bus_pair(r["nets"])
         ),
         None,
@@ -327,13 +338,14 @@ def verify(plan, p, f, m, locks, proof):
         check(
             "引用含目标接口",
             any(
-                any(
-                    row.get("ref") == ref and row.get("nets") == pair["nets"]
-                    for row in proof.get(k, {}).get("matches", [])
-                    if isinstance(row, dict)
+                row.get("ref") == ref
+                and row.get("doc") == pair.get("doc")
+                and (
+                    row.get("nets") == pair["nets"]
+                    or set(pair["nets"])
+                    <= {net for _, _, names in row.get("pins", []) for net in names}
                 )
-                for k in plan.evidence
-                if isinstance(proof.get(k), dict)
+                for row in cited
             ),
         )
     if p is None and not f and not m:
@@ -375,14 +387,16 @@ def verify(plan, p, f, m, locks, proof):
         if "UNKNOWN" in result.values()
         else "PASS",
         executed=False,
+        write_authorized=False,
     )
 
 
 def locks_for(text):
-    return [
-        k
-        for k in ("PCB", "固件", "原理图", "接线")
-        if re.search(
-            r"(禁止|不得|不能|不允许)(?:修改|改动|改|调整)?\s*" + k, text, re.I
-        )
-    ]
+    # 只抽取明确禁止的类别，偏好仍交给用户核对。
+    categories = ("PCB", "固件", "原理图", "接线", "换件")
+    target = "(?:" + "|".join(categories) + ")"
+    group = target + r"(?:\s*(?:、|和|与|及|或|/)\s*" + target + ")*"
+    ban = r"(?:禁止|不得|不能|不允许|严禁)\s*(?:修改|改动|改|调整|移动|更改)?\s*"
+    matches = re.finditer(ban + group + "|" + group + r"\s*" + ban, text, re.I)
+    found = {x.upper() for m in matches for x in re.findall(target, m[0], re.I)}
+    return [k for k in categories if k in found]

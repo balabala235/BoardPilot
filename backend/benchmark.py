@@ -83,8 +83,8 @@ def main():
             if k in actual and v is not None
         ]
         errors = [d.code for d in project.diagnostics if d.code.endswith("_ERROR")]
-        if errors:
-            record["error"] = errors
+        if errors or project.blocked:
+            record["error"] = errors or [d.code for d in project.diagnostics]
             record["result"] = "UNKNOWN"
         elif checks:
             record["result"] = "PASS" if all(checks) else "FAIL"

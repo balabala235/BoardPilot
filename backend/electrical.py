@@ -94,13 +94,19 @@ def calculate(a):
     current = drop / actual
     peak = current / (1 - tol / 100)
     low = current / (1 + tol / 100)
-    peak_power = drop * peak / n
+    # 单颗功耗 U²x/(x+s)² 对其余串联电阻之和 s 单调递减，
+    # 固定 s 时峰值在 x=s 或离它最近的容差边界。各颗容差独立。
+    minimum = actual / n * (1 - tol / 100)
+    maximum = actual / n * (1 + tol / 100)
+    others = (n - 1) * minimum
+    worst = min(maximum, max(minimum, others))
+    peak_power = drop**2 * worst / (worst + others) ** 2
     limits = {}
     if target and band is not None:
+        lower, upper = target * (1 - band / 100), target * (1 + band / 100)
         limits["目标电流窗口"] = (
-            low >= target * (1 - band / 100) - 1e-12
-            and peak <= target * (1 + band / 100) + 1e-12
-        )
+            low >= lower or math.isclose(low, lower, rel_tol=1e-14)
+        ) and (peak <= upper or math.isclose(peak, upper, rel_tol=1e-14))
     if "rated" in a:
         limits["单颗额定功率"] = peak_power <= quantity(a["rated"], "W")
     for k in ("max_i", "available"):
@@ -115,6 +121,8 @@ def calculate(a):
         range_mA=[low * 1000, peak * 1000],
         each_mW=drop * current * 1000 / n,
         peak_each_mW=peak_power * 1000,
+        worst_each_ohm=worst,
+        other_series_min_ohm=others,
         limits=limits,
         math="PASS",
         status=("PASS" if all(limits.values()) else "FAIL") if limits else "UNKNOWN",

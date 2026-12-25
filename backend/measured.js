@@ -23,10 +23,12 @@ async function activate(id) {
   const tab = await ctl.openDocument(id);
   if (
     !tab ||
-    !(await ctl.waitForDocumentReady(tab, 15000)) ||
-    !(await ctl.activateDocument(tab))
+    !(await ctl.activateDocument(tab)) ||
+    !(await ctl.waitForDocumentReady(tab, 15000))
   )
     throw Error("DOCUMENT");
+  const focus = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  if (focus?.uuid !== id || focus.parentProjectUuid !== p.uuid) throw Error("STALE");
 }
 for (const b of p.data) {
   const s = b.schematic;
@@ -37,9 +39,9 @@ for (const b of p.data) {
       for (const page of s.page) {
         await activate(page.uuid);
         const ready = await eda.sch_Document.waitForAllDocsConsistent({
-          timeoutMs: 12000,
+          timeoutMs: 30000,
         });
-        if (!ready.ok) throw Error("SYNC");
+        if (!ready.ok) throw Error(ready.timeout ? "SYNC" : "INACTIVE");
         for (const c of await eda.sch_PrimitiveComponent.getAll("part")) {
           const id = c.getState_PrimitiveId();
           const pins =
@@ -61,7 +63,7 @@ for (const b of p.data) {
         "BoardPilot",
         "Protel2",
       );
-      pages.push({ id: s.uuid, name: s.name, parts, netlist: await f.text() });
+      pages.push({ id: s.uuid, name: s.name, page_ids:s.page.map(x=>x.uuid), parts, netlist: await f.text() });
     } catch (e) {
       errors.push({
         scope: "SCH",
@@ -106,4 +108,5 @@ for (const b of p.data) {
 const end = await eda.dmt_Project.getCurrentProjectInfo();
 const ids=end?.data?.flatMap(b=>[b.schematic?.uuid,...(b.schematic?.page||[]).map(g=>g.uuid),b.pcb?.uuid].filter(Boolean));
 if(end?.uuid!==p.uuid||end.friendlyName!==identity.name||JSON.stringify(ids)!==JSON.stringify(identity.documents))throw Error("STALE");
-return { identity, pages, pcbs, errors, timings:{schMs,pcbMs:Date.now()-start-schMs} };
+// 工程树还可能含空板、拼板等非电气节点，只对承载原理图或 PCB 的板计数。
+return { identity, board_count:p.data.filter(b=>b.schematic || b.pcb).length, pages, pcbs, errors, timings:{schMs,pcbMs:Date.now()-start-schMs} };

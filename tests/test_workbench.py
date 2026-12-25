@@ -58,6 +58,29 @@ class Adapter(unittest.TestCase):
             with self.assertRaisesRegex(Fault, "STALE"):
                 CLI().read(SID, IDENT)
 
+    @patch("backend.cli.time.sleep")
+    def test_sync_retry_requires_new_equal_pair(self, sleep):
+        partial = dict(
+            fixture(),
+            pages=[],
+            errors=[dict(scope="SCH", id="doc", reason="Error: SYNC")],
+        )
+        stable = fixture()
+        with (
+            patch.object(CLI, "identity", return_value=IDENT),
+            patch.object(CLI, "_invoke") as invoke,
+        ):
+            invoke.side_effect = [stable, partial, stable, stable]
+            self.assertEqual(CLI().read(SID, IDENT), stable)
+            self.assertEqual(invoke.call_count, 4)
+            invoke.side_effect = [partial] * 4
+            with self.assertRaisesRegex(Fault, "SYNC"):
+                CLI().read(SID, IDENT)
+            changed = dict(stable, board_count=2)
+            invoke.side_effect = [stable, partial, changed, changed]
+            with self.assertRaisesRegex(Fault, "STALE"):
+                CLI().read(SID, IDENT)
+
 
 class Facts(unittest.TestCase):
     def test_missing_pcb(self):
