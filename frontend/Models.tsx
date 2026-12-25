@@ -88,6 +88,12 @@ export function Models({ close }: { close: () => void }) {
       <div className="dialog models">
         <button onClick={close}>关闭</button>
         <h2>模型管理中心</h2>
+        {all.unavailable && (
+          <div role="alert">
+            模型配置损坏，已保留原文件。退出服务后请恢复数据目录中的
+            models.json。
+          </div>
+        )}
         <p>
           当前 · {all.active?.name || "未启用"}　{msg}
         </p>

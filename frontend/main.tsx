@@ -445,11 +445,11 @@ function App() {
           {studio ? "工程浏览" : "决策工作台"}
         </button>
       </header>
-      {studio ? (
+      <div hidden={!studio}>
         <Studio
           sessions={status?.sessions || []}
           request={request}
-          key={sid + token.current}
+          busy={!!busy}
           configuring={settings}
           feedback={error || busy}
           project={project}
@@ -458,7 +458,8 @@ function App() {
           settings={() => configure(true)}
           browse={() => show(false)}
         />
-      ) : (
+      </div>
+      {!studio && (
         <main>
           <aside>
             <h4>

@@ -562,4 +562,28 @@ header {
 }
 .studio section {
   padding: 15px;
+  overflow-wrap: anywhere;
+}
+.studio section select,
+.studio section input:not([type="checkbox"]),
+.studio section button {
+  min-width: 0;
+  max-width: 100%;
+}
+.studio section select {
+  width: 100%;
+}
+.studio .review-summary,
+.studio .diagnostics {
+  display: block;
+  padding: 10px 14px;
+  margin: 12px 0;
+  line-height: 1.8;
+  color: #ffcf86;
+  background: #2c261c;
+  border-left: 3px solid #e6ad55;
+  border-radius: 5px;
+}
+.studio .review-summary small {
+  color: #cdbeaa;
 }

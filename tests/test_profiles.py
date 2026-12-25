@@ -4,6 +4,33 @@ from backend.providers import Registry, validate
 
 
 class Profiles(unittest.TestCase):
+    def test_stale_profile_and_failed_write_do_not_publish(self):
+        from unittest.mock import patch
+        from backend.cli import Fault
+
+        other = Registry(self.r.path)
+        self.r.update("save", self.v)
+        with self.assertRaises(Fault):
+            other.update("save", dict(self.v, name="other"))
+        old = self.r.current()
+        with (
+            patch.object(Path, "replace", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.r.update("clear", dict(id=self.r.state["default"]))
+        self.assertEqual(self.r.current(), old)
+        self.assertNotIn(self.v["key"], self.r.path.read_text())
+
+    def test_display_does_not_decrypt(self):
+        from unittest.mock import patch
+
+        with patch("backend.providers.protect", return_value=b"dummy") as dpapi:
+            self.r.update("save", dict(self.v, remember=True))
+            dpapi.reset_mock()
+            restored = Registry(self.r.path)
+            self.assertTrue(restored.public()["items"][0]["hasKey"])
+            dpapi.assert_not_called()
+
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)

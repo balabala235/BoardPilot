@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import socket
+import shutil
 import subprocess
 import threading
 import time
@@ -19,14 +20,15 @@ from . import VERSION
 from .cli import CLI, ROOT, Fault, now
 from .facts import anonymous, build
 from .model import Chat, Task, analyse, settings
+from .runtime import DATA, exclusive, instance_url
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 lock = threading.Lock()
 cli = CLI()
 host = ""
 cache = {}
-runtime = ROOT / ".runtime"
-runtime.mkdir(exist_ok=True)
+runtime = DATA
+instance = {}
 try:
     commit = (
         subprocess.check_output(
@@ -73,6 +75,11 @@ class Query(BaseModel):
     page: str = ""
     part: str = ""
     net: str = ""
+
+
+@app.get("/api/instance")
+def instance_status():
+    return instance
 
 
 def run(action, q, record):
@@ -224,6 +231,9 @@ def tasks(action: str, request: Request, v: dict):
     try:
         from .agent import dispatch
 
+        if action == "start":
+            with lock:
+                return dispatch(action, v, cache, lock, cli)
         return dispatch(action, v, cache, lock, cli)
     except Fault as exc:
         return {"error": str(exc)}
@@ -237,26 +247,66 @@ if dist.is_dir():
 
 
 def main():
+    with exclusive(runtime) as owner:
+        if owner:
+            serve()
+            return
+        for _ in range(8):
+            url = instance_url(runtime)
+            if url:
+                print("BoardPilot 已在运行", url, "更新版本请先退出原服务")
+                if not os.environ.get("BOARDPILOT_NO_BROWSER"):
+                    webbrowser.open(url)
+                return
+            time.sleep(0.25)
+        raise SystemExit("用户数据目录已被占用，无法核实实例，请等待原服务启动或退出")
+
+
+def serve():
     global host
-    if not (dist / "index.html").exists():
+    index = dist / "index.html"
+    if not index.exists():
         raise SystemExit("请先运行 scripts\\install.cmd")
+    sources = [
+        f
+        for f in dist.parent.iterdir()
+        if f.suffix in {".tsx", ".ts", ".html", ".css", ".json"}
+    ]
+    if any(f.stat().st_mtime_ns > index.stat().st_mtime_ns for f in sources):
+        npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+        if not npm or not (dist.parent / "node_modules").exists():
+            raise SystemExit(
+                "前端已更新，请先在 frontend 中准备依赖并运行 npm run build"
+            )
+        print("前端已更新，使用本机依赖构建…", flush=True)
+        subprocess.run([npm, "run", "build"], cwd=dist.parent, check=True)
     with socket.socket() as sock:
         try:
-            sock.bind(("127.0.0.1", 8765))
-        except OSError:
-            # Windows 动态端口可能落在浏览器禁止访问的端口上。
-            for port in range(8766, 8866):
-                try:
-                    sock.bind(("127.0.0.1", port))
-                    break
-                except OSError:
-                    continue
-            else:
-                raise SystemExit("本机 8765 至 8865 端口均无法绑定")
+            preferred = json.loads((runtime / "instance.json").read_text("utf8"))[
+                "port"
+            ]
+        except (OSError, ValueError, TypeError, KeyError):
+            preferred = 8765
+        ports = list(range(8765, 8866))
+        if type(preferred) is int and preferred in ports:
+            ports.remove(preferred)
+            ports.insert(0, preferred)
+        for port in ports:
+            try:
+                sock.bind(("127.0.0.1", port))
+                break
+            except OSError:
+                continue
+        else:
+            raise SystemExit("本机 8765 至 8865 端口均无法绑定")
         host = "127.0.0.1:" + str(sock.getsockname()[1])
         url = "http://" + host
         print("BoardPilot", url, " Ctrl+C 退出", flush=True)
         (runtime / "url.txt").write_text(url)
+        instance.update(instance=uuid4().hex, port=port, commit=commit, app=VERSION)
+        tmp = runtime / "instance.tmp"
+        tmp.write_text(json.dumps(instance), "utf8")
+        tmp.replace(runtime / "instance.json")
         if not os.environ.get("BOARDPILOT_NO_BROWSER"):
             threading.Timer(1, webbrowser.open, args=(url,)).start()
         uvicorn.Server(uvicorn.Config(app, access_log=False)).run(sockets=[sock])

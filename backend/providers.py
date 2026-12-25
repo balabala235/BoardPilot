@@ -1,13 +1,13 @@
 """仅后端持有密钥。持久化仅保存 Windows 当前用户 DPAPI 密文。"""
 
 import os, json, time, ctypes as ct, base64, threading, secrets
-from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
-from .cli import ROOT, Fault
+from .cli import Fault
+from .runtime import DATA
+from copy import deepcopy
 from .model import settings
 
 FIRST_DATA_SECONDS = 210
@@ -69,24 +69,49 @@ class Registry:
         self.keys = {}
         self.stats = {}
         self.lock = threading.RLock()
-        self.state = (
-            json.loads(path.read_text("utf8"))
-            if path.exists()
-            else dict(default="", items={})
-        )
-        for i, p in self.state["items"].items():
-            if p.get("sealed"):
-                try:
-                    v = json.loads(protect(base64.b64decode(p["sealed"]), True))
-                    if v[:3] == [i, p["provider"], p["base"]]:
-                        self.keys[i] = v[3]
-                except Exception:
-                    pass
+        self.epoch = uuid4().hex
+        self.unavailable = False
+        try:
+            self.state = (
+                json.loads(path.read_text("utf8"))
+                if path.exists()
+                else dict(default="", items={})
+            )
+            items = self.state["items"]
+            if not isinstance(items, dict) or any(
+                not isinstance(p, dict) for p in items.values()
+            ):
+                raise ValueError()
+            if self.state["default"] and self.state["default"] not in items:
+                raise ValueError()
+        except (OSError, ValueError, KeyError, TypeError):
+            self.state = dict(default="", items={})
+            self.unavailable = True
+
+    def _key(self, i, p):
+        if i not in self.keys and p.get("sealed"):
+            try:
+                v = json.loads(protect(base64.b64decode(p["sealed"]), True))
+                if v[:3] != [i, p["provider"], p["base"]]:
+                    raise ValueError()
+                self.keys[i] = v[3]
+            except Exception:
+                raise Fault("当前账户无法解密该配置，请重新填写或清除密钥") from None
+        return self.keys.get(i, "")
 
     def update(self, action, v):
         i = v.get("id", "")
         with self.lock:
-            items = self.state["items"]
+            if self.unavailable:
+                raise Fault("配置损坏，已保护原文件，请先恢复 models.json")
+            if (
+                self.path.exists()
+                and json.loads(self.path.read_text("utf8")) != self.state
+            ):
+                raise Fault("配置已由其它实例更新，请重启当前服务再保存")
+            state = deepcopy(self.state)
+            items = state["items"]
+            keys = self.keys.copy()
             if i and i not in items:
                 raise ValueError()
             if action == "save":
@@ -106,10 +131,10 @@ class Registry:
                     raise ValueError()
                 old = items.get(i, {})
                 same = all(old.get(k) == p[k] for k in ("provider", "base"))
-                key = v.get("key") or (self.keys.get(i, "") if same else "")
+                key = v.get("key") or (self._key(i, old) if same else "")
                 if key and any(key in x for x in [p["name"], p["model"], p["base"]]):
                     raise ValueError()
-                self.keys[i] = key
+                keys[i] = key
                 if key and v.get("remember") is True:
                     try:
                         p["sealed"] = base64.b64encode(
@@ -120,31 +145,36 @@ class Registry:
                     except Exception:
                         p["fallback"] = True
                 items[i] = p
-                self.stats.pop(i, None)
-                self.state["default"] = i
+                state["default"] = i
             elif action == "default":
-                self.state["default"] = i
+                state["default"] = i
             elif action in ("delete", "clear") and i:
-                self.keys.pop(i, None)
-                self.stats.pop(i, None)
+                keys.pop(i, None)
                 items[i].pop("sealed", None)
                 if action == "delete":
                     items.pop(i)
-                    if self.state["default"] == i:
-                        self.state["default"] = ""
+                    if state["default"] == i:
+                        state["default"] = ""
             else:
                 raise ValueError()
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state), "utf8")
+            tmp.write_text(json.dumps(state), "utf8")
             tmp.replace(self.path)
+            self.state, self.keys = state, keys
+            self.epoch = uuid4().hex
+            if action != "default":
+                self.stats.pop(i, None)
 
-    def current(self):
+    def current(self, resolve=True):
         with self.lock:
+            if self.unavailable:
+                raise Fault("配置损坏，已保护原文件，请先恢复 models.json")
             i = self.state["default"]
             if i:
                 p = self.state["items"][i].copy()
                 p.pop("sealed", None)
-                return p, self.keys.get(i, "")
+                p.update(profile_id=i, epoch=self.epoch)
+                return p, self._key(i, self.state["items"][i]) if resolve else ""
             env = settings()
             if not env["enabled"]:
                 raise Fault("请先配置模型")
@@ -154,24 +184,26 @@ class Registry:
                 timeout=60,
                 base=(os.getenv("BOARDPILOT_URL") or BASE["Ollama"]).rstrip("/"),
                 name="环境变量",
+                epoch=self.epoch,
                 output=os.getenv("BOARDPILOT_OUTPUT", "auto"),
-            ), os.getenv("BOARDPILOT_KEY", "") if env["remote"] else ""
+            ), os.getenv("BOARDPILOT_KEY", "") if env["remote"] and resolve else ""
 
     def public(self):
         with self.lock:
             try:
-                active = self.current()[0]
+                active = self.current(resolve=False)[0]
             except Fault:
                 active = None
             return dict(
                 bases=BASE,
+                unavailable=self.unavailable,
                 active=active,
                 selected=self.state["default"],
                 items=[
                     dict(
                         {k: v for k, v in p.items() if k != "sealed"},
                         id=i,
-                        hasKey=bool(self.keys.get(i)),
+                        hasKey=bool(self.keys.get(i) or p.get("sealed")),
                         remember=bool(p.get("sealed")),
                         stats=self.stats.get(i, {}),
                     )
@@ -180,7 +212,7 @@ class Registry:
             )
 
 
-registry = Registry(ROOT / ".runtime" / "models.json")
+registry = Registry(DATA / "models.json")
 router = APIRouter()
 nonce = secrets.token_urlsafe()
 
@@ -324,14 +356,29 @@ def call(
                     if local:
                         if (
                             a.get("done") is not True
-                            or a.get("done_reason") == "length"
+                            or a.get("done_reason", "stop") != "stop"
+                            or a["message"].get("tool_calls")
                         ):
                             raise Fault("非流式响应不完整")
                         out = a["message"]["content"]
-                        tokens = a.get("prompt_eval_count", 0) + a.get("eval_count", 0)
+                        tokens = (
+                            a["prompt_eval_count"] + a["eval_count"]
+                            if all(
+                                type(a.get(k)) is int and a[k] >= 0
+                                for k in ("prompt_eval_count", "eval_count")
+                            )
+                            else None
+                        )
                     else:
+                        if len(a["choices"]) != 1:
+                            raise Fault("非流式响应必须为单一候选")
                         choice = a["choices"][0]
-                        if choice.get("finish_reason") not in (None, "stop"):
+                        if (
+                            choice.get("finish_reason") != "stop"
+                            or choice.get("index", 0) != 0
+                            or choice["message"].get("tool_calls")
+                            or choice["message"].get("refusal")
+                        ):
                             raise Fault("非流式响应被截断或不完整")
                         out = choice["message"]["content"]
                         tokens = (a.get("usage") or {}).get("total_tokens")
@@ -376,11 +423,19 @@ def manage(action: str, request: Request, v: dict):
             raise Fault("请刷新页面")
         extra = {}
         if action in ("list", "test"):
-            p, key = registry.current()
-            if v.get("active") != p or v.get("consent") is not True:
+            if (
+                v.get("consent") is not True
+                or v.get("active") != registry.current(resolve=False)[0]
+            ):
                 raise Fault("请重新确认发送目标")
+            p, key = registry.current()
+
+            def guard():
+                if p != v["active"] or registry.current() != (p, key):
+                    raise Fault("发送目标或授权已改变，请重新确认")
+
             if action == "list":
-                extra["models"] = call(p, key)[0]
+                extra["models"] = call(p, key, guard=guard)[0]
             else:
 
                 def allow_retry():
@@ -393,6 +448,7 @@ def manage(action: str, request: Request, v: dict):
                     [dict(role="user", content='Return JSON {"ok":true}')],
                     64,
                     retry=allow_retry,
+                    guard=guard,
                 )
                 if (
                     registry.stats.get(registry.state["default"], {}).get("structured")

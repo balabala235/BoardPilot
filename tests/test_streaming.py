@@ -136,6 +136,15 @@ class Transport(unittest.TestCase):
         )
         self.assertEqual(raw, "{}")
 
+    def test_ambiguous_end(self):
+        with self.assertRaises(Fault):
+            self.send((200, event(dict(content="{}")) + done))
+        self.p["output"] = "plain"
+        choice = {"message": {"content": "{}"}}
+        for choices in ([choice], [dict(choice, finish_reason="stop")] * 2):
+            with self.assertRaises(Fault):
+                self.send((200, json.dumps({"choices": choices})))
+
     def test_ollama(self):
         self.p["provider"] = "Ollama"
         raw, n = self.send(

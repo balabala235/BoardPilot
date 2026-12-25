@@ -2,7 +2,7 @@
 
 import unittest, time, tempfile, threading
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from test_workbench import fixture
 from backend import agent
 from backend.facts import build
@@ -20,6 +20,9 @@ class Rules(unittest.TestCase):
 
     def test_lock(self):
         self.assertEqual(locks_for("尽量不修改PCB"), [])
+        self.assertEqual(
+            locks_for("PCB及原理图禁止改动，不能换件"), ["PCB", "原理图", "换件"]
+        )
         self.assertEqual(
             verify(self.plan, self.p, {}, {}, locks_for("禁止修改 PCB"), {})["status"],
             "FAIL",
@@ -81,6 +84,10 @@ class Rules(unittest.TestCase):
         )
         self.assertEqual(r["官方 DRC"], "PASS")
         self.assertEqual(r["原理图无报告项"], "FAIL")
+        mixed = agent.inspection(
+            [dict(type="pcb", passed=False), dict(type="pcb", passed=True)]
+        )
+        self.assertEqual(mixed["官方 DRC"], "FAIL")
 
     def test_page(self):
         self.p.resources = [dict(ref=str(i)) for i in range(120)]
@@ -141,6 +148,97 @@ class Loop(unittest.TestCase):
     def test_limit(self):
         self.assertEqual(self.task([], budget=10)["calls"], 0)
 
+    def sync(self, v, cache=None, cli=None):
+        with patch.object(threading.Thread, "start", lambda thread: thread.run()):
+            i = agent.dispatch("start", v, cache or {}, threading.Lock(), cli)
+        return agent.dispatch("get", i, {}, None, None)
+
+    def test_fresh_review_and_session_revocation(self):
+        raw = fixture()
+        raw["pages"][0].update(page_ids=["P"])
+        raw["pages"][0]["parts"][0].update(page="P")
+        raw["identity"] = dict(raw["identity"], documents=["doc", "P"])
+        cache = dict(project=build(raw), identity=raw["identity"], sid="s", token="a")
+        cli = Mock()
+        cli.read.return_value = raw
+        cli.identity.return_value = raw["identity"]
+        cli.inspect.side_effect = [
+            [dict(type="sch", id="P", issues=x)] for x in ([], [{"type": "warn"}])
+        ]
+        v = dict(mode="工程审查", text="检查", sid="s", token="a")
+        a = self.sync(v, cache, cli)
+        b = self.sync(dict(v, id=a["id"]), cache, cli)
+        self.assertEqual(cli.inspect.call_count, 2)
+        self.assertEqual(b["audit"]["原理图无报告项"], "FAIL")
+
+        def switch(*args, **kwargs):
+            cache["token"] = "other"
+            return '{"action":"summary"}', 123
+
+        with patch.object(agent, "call", side_effect=switch) as call:
+            t = self.sync(
+                dict(v, mode="智能改版", consent=True, active=self.cfg), cache, cli
+            )
+        self.assertIn("切换", t["status"])
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(t["usage"][0]["tokens"], 123)
+        self.assertFalse(t["reports"])
+        cache["token"] = "a"
+        cli.identity.return_value = dict(raw["identity"], uuid="other")
+        with patch.object(agent, "call") as send:
+            refused = self.sync(
+                dict(v, mode="智能改版", consent=True, active=self.cfg), cache, cli
+            )
+            send.assert_not_called()
+        self.assertIn("身份改变", refused["status"])
+        self.assertEqual(refused["calls"], 0)
+
+    def test_interruption_never_delivers_candidates(self):
+        plan = Plan(title="草案", scope=["固件"], evidence=[], rationale="测试")
+        first = Step(action="compare", plans=[plan]).model_dump_json()
+        v = dict(mode="从零设计", text="检查", consent=True, active=self.cfg)
+        with patch.object(agent, "call", side_effect=[(first, 10), Fault("断流")]):
+            task = self.sync(v)
+        self.assertEqual(task["delivery"], "partial")
+        self.assertTrue(task["rounds"])
+        self.assertEqual(task["reports"], [])
+        self.assertEqual(len(task["usage"]), 2)
+        self.assertIsNone(task["usage"][1]["tokens"])
+        self.assertGreater(task["allocation"]["spent"], 10)
+        with patch.object(agent, "call") as send:
+            nxt = self.sync(dict(v, budget=50, id=task["id"]))
+            send.assert_not_called()
+            self.assertEqual(nxt["prior_spent"], task["allocation"]["spent"])
+
+    def test_budget_and_withdrawn_permission(self):
+        v = dict(mode="从零设计", text="检查", consent=True, active=self.cfg)
+        with patch.object(
+            agent, "call", return_value=('{"action":"summary"}', 41080)
+        ) as send:
+            t = self.sync(v)
+            send.assert_called_once()
+            self.assertTrue(t["allocation"]["exceeded"])
+            self.assertEqual(t["allocation"]["remaining"], -1080)
+        with patch.object(agent, "call") as send, self.assertRaises(Fault):
+            self.sync(dict(v, active={"timeout": 17}))
+        send.assert_not_called()
+
+    def test_broken_history_is_isolated(self):
+        from uuid import uuid4
+
+        (agent.directory / (uuid4().hex + ".json")).write_text("{")
+        task = self.task([], consent=False)
+        task.update(running=True, status="执行中")
+        agent.persist(task)
+        history = agent.dispatch("history", {}, {}, None, None)
+        self.assertEqual(
+            {row["status"] for row in history}, {"进程中断", "已保留原文件"}
+        )
+        self.assertEqual(
+            agent.saved_task(agent.directory / (task["id"] + ".json"))["delivery"],
+            "partial",
+        )
+
     def test_basic(self):
         self.assertEqual(self.task([], consent=False)["calls"], 0)
 
@@ -158,3 +256,18 @@ class Loop(unittest.TestCase):
         t = dict(id="test", budget=300, events=[])
         agent.run(t, None, None, None, None, cancel)
         self.assertEqual(t["status"], "用户取消")
+
+    def test_cancel_in_flight_drops_finish_and_forbids_retry(self):
+        def receive(*args, **kw):
+            agent.dispatch("cancel", {"id": next(iter(agent.running))}, {}, None, None)
+            with self.assertRaisesRegex(Fault, "用户取消"):
+                kw["retry"]()
+            return '{"action":"finish","plans":[]}', 91
+
+        v = dict(mode="从零设计", text="检查", consent=True, active=self.cfg)
+        with patch.object(agent, "call", side_effect=receive) as model:
+            result = self.sync(v)
+        model.assert_called_once()
+        self.assertEqual(result["status"], "用户取消")
+        self.assertEqual(result["usage"][0]["tokens"], 91)
+        self.assertFalse(result["reports"])

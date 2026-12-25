@@ -1,5 +1,5 @@
 import { Preview } from "./Preview";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, consent } from "./Models";
 export function Studio({
   sid,
@@ -11,6 +11,7 @@ export function Studio({
   request,
   configuring,
   feedback,
+  busy,
 }: any) {
   const [library, lib] = useState(""),
     [words, allow] = useState("");
@@ -30,6 +31,35 @@ export function Studio({
     [preset, presetTo] = useState("标准分析"),
     [limit, max] = useState(5),
     [budget, cap] = useState(40000);
+  const [submitting, pending] = useState(false);
+  const generation = useRef(0);
+  const binding = useRef("");
+  const drafts = useRef(
+    new Map<string, { mode: string; text: string; locks: string[] }>(),
+  );
+  const bound = project
+    ? [sid, project.uuid, project.evidence.revision].join("/")
+    : "";
+  useEffect(() => {
+    const before = binding.current;
+    if (before === bound) return;
+    binding.current = bound;
+    generation.current++;
+    pending(false);
+    if (before) {
+      if (!t) drafts.current.set(before, { mode, text, locks });
+      reset();
+      docAt(0);
+      say("已解除上一工程绑定，附件和任务未带入。原任务可在最近任务中查看。");
+    }
+    if (bound && !t && !text && drafts.current.has(bound)) {
+      const draft = drafts.current.get(bound)!;
+      setMode(draft.mode);
+      ask(draft.text);
+      lock(draft.locks);
+      say("已恢复该工程的草稿，请重新核对附件。");
+    }
+  }, [bound]);
   async function init() {
     try {
       model((await api("local/init")).active);
@@ -41,22 +71,37 @@ export function Studio({
   useEffect(() => {
     if (!configuring) init();
   }, [configuring]);
-  async function load(id: string) {
+  async function load(id: string, selected = false) {
+    const current = generation.current;
     try {
       const x = await api("tasks/get", { id });
+      if (generation.current !== current) return;
       set(x);
       setMode(x.mode);
       lock(x.locks);
+      if (selected) {
+        cap(x.budget);
+        max(x.limit);
+        presetTo("自定义");
+      }
+      const mismatch =
+        x.project_id &&
+        (project?.uuid !== x.project_id ||
+          project?.evidence.revision !== x.revision);
+      if (mismatch)
+        say("此记录属于其他工程或旧快照，仅可回看。请绑定原工程或新建任务。");
       add(
-        Object.fromEntries(
-          ["module", "firmware"]
-            .filter((k) => x[k] && Object.keys(x[k]).length > 0)
-            .map((k) => [k, x[k]]),
-        ),
+        mismatch
+          ? {}
+          : Object.fromEntries(
+              ["module", "firmware"]
+                .filter((k) => x[k] && Object.keys(x[k]).length > 0)
+                .map((k) => [k, x[k]]),
+            ),
       );
       if (!x.running) init();
     } catch (e) {
-      say(String(e));
+      if (generation.current === current) say(String(e));
     }
   }
   useEffect(() => {
@@ -66,6 +111,9 @@ export function Studio({
     }
   }, [t]);
   async function submit(ai: boolean) {
+    if (submitting) return;
+    const current = generation.current;
+    pending(true);
     try {
       const public_keywords =
         mode === "从零设计" && library
@@ -75,6 +123,7 @@ export function Studio({
               .filter(Boolean)
           : [];
       const active = (await api("local/init")).active;
+      if (current !== generation.current) return;
       if (ai && !active) {
         settings();
         return;
@@ -83,13 +132,15 @@ export function Studio({
         ai &&
         !consent(
           active,
-          "本任务最多 " +
+          "本轮最多 " +
             limit +
-            " 次，需求和追问、锁定条件" +
+            " 次。任务累计软预算 " +
+            budget +
+            " Token，不能保证费用封顶。需求和追问、上轮方案摘要、锁定条件" +
             (mode === "从零设计"
               ? "，不读取工程"
               : "，发送脱敏文档索引、器件及规格、坐标、脚号、网络及检查摘要") +
-            "，附件 " +
+            "，模型可读取下列附件的全部字段 " +
             (Object.keys(files).join("、") || "无") +
             "。允许发给官方库及模型的公开关键词：" +
             public_keywords.join("、") +
@@ -112,22 +163,42 @@ export function Studio({
         limit,
         budget,
       });
+      if (current !== generation.current) return;
       pane("任务");
+      drafts.current.delete(bound);
       say("");
       ask("");
       await load(a.id);
     } catch (e) {
-      say(String(e));
+      if (current === generation.current) say(String(e));
+    } finally {
+      if (current === generation.current) pending(false);
     }
   }
   function download(md: boolean) {
-    let data = JSON.stringify(t, null, 2);
+    if (
+      !confirm("导出包含方案、工程位号或用户输入摘要。对外分享前请检查并脱敏。")
+    )
+      return;
+    let data = JSON.stringify(
+      {
+        mode: t.mode,
+        status: t.status,
+        delivery: t.delivery,
+        executed: false,
+        audit: t.audit,
+        issues,
+        partial: t.partial,
+        reports: t.reports,
+        questions: t.questions,
+      },
+      null,
+      2,
+    );
     if (md)
       data = [
         "# " + t.mode,
         "状态 " + t.status + " · 仅为规划，未修改工程",
-        "## 需求",
-        ...t.turns,
         "## 保护范围",
         t.locks.join("、"),
         ...(t.partial
@@ -152,8 +223,11 @@ export function Studio({
           "BOM " + r.plan.bom.join("、"),
           "风险 " + r.plan.risks.join("、"),
         ]),
-        "## 完整证据与验证",
-        "    " + JSON.stringify(t).replaceAll("<", "&lt;"),
+        "## 本轮检查",
+        "    " + JSON.stringify(t.audit ?? {}),
+        ...issues.map(
+          (x: any) => x.rule + " · " + x.severity + " × " + x.count,
+        ),
       ]
         .map((s) => s.replaceAll("<", "&lt;"))
         .join("\n\n");
@@ -164,6 +238,8 @@ export function Studio({
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   function reset() {
+    generation.current++;
+    pending(false);
     pane("任务");
     lib("");
     allow("");
@@ -174,7 +250,26 @@ export function Studio({
     add({});
     init();
   }
-  const ready = (mode === "从零设计" || project) && text.trim() && !t?.running;
+  const matching =
+    !t?.project_id ||
+    (t.project_id === project?.uuid &&
+      t.revision === project?.evidence.revision);
+  const ready =
+    (mode === "从零设计" || project) &&
+    text.trim() &&
+    !t?.running &&
+    !submitting &&
+    !busy &&
+    matching;
+  const checks = Object.entries(t?.audit || {});
+  const failed = checks
+    .filter(([name, value]) => value === "FAIL" && name !== "原理图无报告项")
+    .map(([name]) => (name === "官方 DRC" ? "PCB DRC" : name));
+  const unknown = checks
+    .filter(([, value]) => value === "UNKNOWN")
+    .map(([name]) => name);
+  const warnings = t?.audit?.["原理图官方警告及错误合计"];
+  const issues = t?.evidence?.E0?.data?.checks?.issues ?? [];
   return (
     <main
       className="studio"
@@ -184,7 +279,13 @@ export function Studio({
       }}
     >
       <aside style={{ visibility: fold ? "hidden" : "visible" }}>
-        <button className="primary" onClick={reset}>
+        <button
+          className="primary"
+          onClick={() => {
+            drafts.current.delete(bound);
+            reset();
+          }}
+        >
           ＋ 新建任务
         </button>
         <button className="nav" onClick={() => pane("任务")}>
@@ -219,10 +320,10 @@ export function Studio({
             key={x.id}
             onClick={() => {
               reset();
-              load(x.id);
+              load(x.id, true);
             }}
           >
-            {x.mode} · {new Date(x.time).toLocaleString()}
+            {x.mode} · {x.time ? new Date(x.time).toLocaleString() : x.status}
           </button>
         ))}
         <button onClick={browse}>浏览工程资源 →</button>
@@ -321,18 +422,57 @@ export function Studio({
               <p>从顶部选择 EDA 窗口，读回后即可开始。</p>
             )}
             {msg && <div role="alert">{msg}</div>}
+            {!!project?.diagnostics.length && mode !== "从零设计" && (
+              <button className="diagnostics" onClick={() => pane("检查")}>
+                读回诊断 {project.diagnostics.length} 项 ·{" "}
+                {project.diagnostics[0].message} →
+              </button>
+            )}
             {t && (
               <>
-                <p>
-                  历史快照 · {t.project || "无工程"}
-                  　继续时重新校验
-                </p>
+                <h3>{t.status}</h3>
+                {!!checks.length && t.project_id && (
+                  <div className="review-summary" role="status">
+                    <b>
+                      {warnings != null &&
+                        "原理图警告及错误 " + warnings + " 项 · "}
+                      PCB DRC {t.audit["官方 DRC"] || "UNKNOWN"}
+                    </b>
+                    {!!failed.length && <div>未通过 · {failed.join("、")}</div>}
+                    {!!unknown.length && (
+                      <div>待核实 · {unknown.join("、")}</div>
+                    )}
+                    {!!issues.length && (
+                      <details>
+                        <summary>查看原理图规则与数量</summary>
+                        {issues.map((issue: any, i: number) => (
+                          <div key={i}>
+                            {issue.rule || "规则未标明"} · {issue.severity} ×{" "}
+                            {issue.count}
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                    {t.evidence?.official && (
+                      <small>
+                        官方检查{" "}
+                        {new Date(t.evidence.official.time).toLocaleString()}
+                      </small>
+                    )}
+                  </div>
+                )}
+                {t.allocation?.exceeded && (
+                  <div role="alert">
+                    已超出软预算 {Math.abs(t.allocation.remaining)}{" "}
+                    Token，已停止后续调用。费用未知。
+                  </div>
+                )}
+                <p>历史快照 · {t.project || "无工程"} · 继续时重新校验</p>
                 {t.turns.map((s: string, i: number) => (
                   <div className="notice" key={i}>
                     {s}
                   </div>
                 ))}
-                <h3>{t.status}</h3>
                 {t.running && t.waiting && (
                   <p role="status">
                     {t.waiting.phase || "准备请求"} · 本次{" "}
@@ -350,12 +490,17 @@ export function Studio({
                         " 秒"}
                   </p>
                 )}
-                {t.timings?.map((m: any, i: number) => (
-                  <p key={i}>
-                    第 {i + 1} 轮 · 响应头 {m.header_ms ?? "—"} ms · 首段{" "}
-                    {m.first_data_ms ?? "—"} ms · 总计 {m.total_ms} ms
-                  </p>
-                ))}
+                {!!t.timings?.length && (
+                  <details>
+                    <summary>请求耗时</summary>
+                    {t.timings.map((m: any, i: number) => (
+                      <p key={i}>
+                        第 {i + 1} 轮 · 响应头 {m.header_ms ?? "—"} ms · 首段{" "}
+                        {m.first_data_ms ?? "—"} ms · 总计 {m.total_ms} ms
+                      </p>
+                    ))}
+                  </details>
+                )}
                 {t.running && t.preview && (
                   <div className="notice" role="status">
                     生成中 · 未验证
@@ -384,11 +529,14 @@ export function Studio({
                     {t.partial.resume}
                   </div>
                 )}
-                {t.events.map((e: any, i: number) => (
-                  <div key={i} className="evidence">
-                    {e.time.slice(11, 19)} UTC　{e.message}
-                  </div>
-                ))}
+                <details open={t.running}>
+                  <summary>执行记录 · {t.events.length} 条</summary>
+                  {t.events.map((e: any, i: number) => (
+                    <div key={i} className="evidence">
+                      {e.time.slice(11, 19)} UTC　{e.message}
+                    </div>
+                  ))}
+                </details>
                 {t.running ? (
                   <button
                     onClick={() =>
@@ -464,22 +612,24 @@ export function Studio({
           ))}
         </select>
         {t && (
-          <p>
-            {t.status} · {t.events.at(-1)?.message}
-          </p>
+          <p>{t.running ? t.events.at(-1)?.message || t.status : t.status}</p>
         )}
         <textarea
           placeholder={
             t ? "补充资料或继续提问" : "描述需求、现有资源和必须保留的条件…"
           }
           value={text}
+          disabled={submitting}
           onChange={(e) => ask(e.target.value)}
         />
         <div className="row">
-          <button disabled={!ready} onClick={() => submit(false)}>
+          <button disabled={!ready || !!t?.model} onClick={() => submit(false)}>
             本机基础检查
           </button>
-          <button disabled={!ready} onClick={() => submit(true)}>
+          <button
+            disabled={!ready || (!!t && !t.model)}
+            onClick={() => submit(true)}
+          >
             {cfg ? "授权并规划" : "配置模型"}
           </button>
         </div>
@@ -516,6 +666,7 @@ export function Studio({
               type="file"
               accept=".json"
               onChange={async (e) => {
+                const current = generation.current;
                 try {
                   const f = e.target.files?.[0];
                   if (!f || f.size > 12000) throw Error();
@@ -527,7 +678,8 @@ export function Studio({
                     !Object.keys(v).length
                   )
                     throw Error();
-                  add({ ...files, [k]: v });
+                  if (generation.current === current)
+                    add((prev: object) => ({ ...prev, [k]: v }));
                 } catch {
                   say("需要 12 KB 内 JSON 对象");
                 }
@@ -562,7 +714,7 @@ export function Studio({
             />
           </details>
         )}
-        <h3>任务预算</h3>
+        <h3>任务累计软预算 · {budget} Token</h3>
         <select
           aria-label="任务预算"
           value={preset}
@@ -596,9 +748,11 @@ export function Studio({
             max={8}
             onChange={(e) => max(+e.target.value)}
           />
-          <p>Token 预算 · 服务用量优先，无统计时估算</p>
+          <p>包含续问，服务用量优先，缺失时预估，实际费用未知</p>
           <input
             type="number"
+            min={1}
+            max={100000}
             value={budget}
             onChange={(e) => cap(+e.target.value)}
           />

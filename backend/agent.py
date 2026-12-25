@@ -2,13 +2,23 @@
 
 import json, threading, time
 from uuid import uuid4
-from .cli import ROOT, now, Fault
+from .cli import now, Fault
+from .runtime import DATA
 from .providers import registry, call
 from .facts import build
-from .context import pack, estimate, prepare, record, batch, budget_state, incomplete
-from .design import Step, verify, TOOLS, audit, query, locks_for
+from .context import (
+    pack,
+    estimate,
+    prepare,
+    record,
+    batch,
+    budget_state,
+    incomplete,
+    predict,
+)
+from .design import Step, verify, TOOLS, audit, locks_for
 
-directory = ROOT / ".runtime" / "tasks"
+directory = DATA / "tasks"
 directory.mkdir(parents=True, exist_ok=True)
 running = {}
 previews = {}
@@ -44,20 +54,36 @@ def probe(p, context):
 
 def inspection(rows):
     result = {}
-    for row in rows:
-        if row["type"] == "sch":
-            issues = row.get("issues")
-            if isinstance(issues, list):
-                result["原理图官方警告及错误合计"] = len(issues)
-                result["原理图无报告项"] = "FAIL" if issues else "PASS"
-        elif row["type"] == "pcb" and type(row.get("passed")) is bool:
-            result["官方 DRC"] = "PASS" if row["passed"] else "FAIL"
+    sch = [r.get("issues") for r in rows if r.get("type") == "sch"]
+    pcb = [r.get("passed") for r in rows if r.get("type") == "pcb"]
+    count = sum(len(x) for x in sch if isinstance(x, list))
+    if sch and (count or all(isinstance(x, list) for x in sch)):
+        result["原理图官方警告及错误合计"] = count
+        result["原理图无报告项"] = "FAIL" if count else "PASS"
+    if any(x is False for x in pcb):
+        result["官方 DRC"] = "FAIL"
+    elif pcb and all(x is True for x in pcb):
+        result["官方 DRC"] = "PASS"
     return result
+
+
+def current_checks(p, context, guard):
+    cache, lock, cli, sid, _ = context
+    with lock:
+        guard()
+        rows = cli.inspect(sid, cache["identity"])
+        guard()
+        expected = {("pcb", d.id) for d in p.pcbs}
+        expected.update(("sch", i) for d in p.schematics for i in d.page_ids)
+        actual = {(row["type"], row.get("id")) for row in rows}
+        if actual != expected or len(rows) != len(expected):
+            raise Fault("官方检查覆盖文档不符，请重新读取")
+        return rows
 
 
 def run(t, p, context, cfg, key, cancel):
     started = time.monotonic()
-    budget = t["budget"]
+    budget = t["budget"] - t.get("prior_spent", 0)
 
     def guard():
         if cancel.is_set():
@@ -65,43 +91,33 @@ def run(t, p, context, cfg, key, cancel):
         if time.monotonic() - started > TASK_SECONDS:
             raise Fault("任务总时限 720 秒已到")
 
+        if p is not None:
+            cache, _, _, sid, token = context
+            if (
+                not token
+                or token != cache.get("token")
+                or sid != cache.get("sid")
+                or cache.get("project") is not p
+            ):
+                raise Fault("工程或会话已切换，已停止")
+        if cfg and registry.current() != (cfg, key):
+            raise Fault("模型或授权改变，请重新确认")
+
     try:
+        guard()
         rows = []
-        reused = t.pop("reuse", {})
-        if reused and p:
-            rows = reused.get("official", {}).get("data", [])
-        if (
-            p
-            and not rows
-            and t["mode"] == "工程审查"
-            and len(p.schematics) <= 1
-            and len(p.pcbs) <= 1
-        ):
-            event(t, "调用官方原理图及 PCB 检查")
-            cache, lock, cli, sid, token = context
-            with lock:
-                if (
-                    not token
-                    or token != cache.get("token")
-                    or sid != cache.get("sid")
-                    or cache.get("project") != p
-                ):
-                    raise Fault("工程已切换")
-                try:
-                    rows = cli.inspect(sid, cache["identity"])
-                except Fault:
-                    event(t, "官方检查未取得可靠结果，保留 UNKNOWN")
-            guard()
         if p:
             event(t, "复核绑定及双次读回")
             probe(p, context)
-        guard()
+            guard()
         t["audit"] = audit(p)
-        if rows:
+        if p and not p.blocked and t["mode"] == "工程审查":
+            event(t, "调用本轮官方原理图及 PCB 检查")
+            rows = current_checks(p, context, guard)
+            probe(p, context)
+            guard()
             t["audit"].update(inspection(rows))
-            t["evidence"]["official"] = reused.get("official") or record(
-                t, "EDA", "", rows
-            )
+            t["evidence"]["official"] = record(t, "EDA", "", rows)
         event(t, "已检查采集范围，未覆盖项保留 UNKNOWN")
         if t.get("firmware") or t.get("module"):
             from .design import Plan
@@ -134,8 +150,12 @@ def run(t, p, context, cfg, key, cancel):
         initial = prepare(p, t, rows)
         t["evidence"]["E0"] = record(t, "工程快照与检查", "", initial)
         event(t, "基础证据 E0 · " + initial.get("level", "资料检查"))
+        guard()
+        if p and p.blocked:
+            raise Fault("工程覆盖不完整或端点冲突，请查看读回诊断，当前仅可浏览")
         if not cfg:
             t["status"] = "基础检查完成，未调用模型"
+            t["delivery"] = "checks"
             return
 
         def external(op):
@@ -148,6 +168,7 @@ def run(t, p, context, cfg, key, cancel):
             guard()
             _, lock, cli, _, _ = context
             with lock:
+                guard()
                 return catalog(cli, t["library"], op.query, t["allowed_words"])
 
         prompt = dict(
@@ -159,25 +180,13 @@ def run(t, p, context, cfg, key, cancel):
         seed["E0"] = initial
         seed["public_keywords"] = t.get("allowed_words", [])
         proof = {"E0": initial}
-        for k, v in reused.items():
-            if (
-                k not in ("official", "E0")
-                and v.get("tool")
-                in (
-                    "components",
-                    "pins",
-                    "net",
-                    "subcircuit",
-                    "component",
-                    "details",
-                    "connectivity",
-                    "list_components",
-                )
-                and estimate(pack(seed)) + estimate(pack(v)) < min(6500, budget // 5)
-            ):
-                seed[k] = v["data"]
-                proof[k] = v["data"]
-                t["evidence"][k] = v
+        if t.get("previous"):
+            last = t["previous"][-1]
+            seed["previous_plans"] = [
+                {k: r["plan"].get(k) for k in ("title", "scope", "changes")}
+                for r in last.get("reports", [])
+                if r.get("status") != "FAIL"
+            ]
         messages = [prompt, dict(role="user", content=pack(seed))]
         seen = set()
         cache_tools = {}
@@ -196,7 +205,9 @@ def run(t, p, context, cfg, key, cancel):
             if final:
                 messages.append(dict(role="user", content=final_prompt))
             inp = estimate(pack(messages))
-            if budget < inp + 2400:
+            projected = predict(t, messages)
+            state.update(estimated_next=projected)
+            if budget < projected:
                 raise Fault("预算不足，已停止请求")
             stage = (
                 "最终报告"
@@ -209,34 +220,64 @@ def run(t, p, context, cfg, key, cancel):
                 if bad
                 else "工程查询"
             )
-            event(t, stage + " · 请求模型 " + str(n + 1))
-            t["calls"] += 1
-            if registry.current() != (cfg, key):
-                raise Fault("模型或授权改变，请重新确认")
+
+            def begin_request(label):
+                guard()
+                if p:
+                    cache, lock, cli, sid, _ = context
+                    with lock:
+                        guard()
+                        if cli.identity(sid) != cache["identity"]:
+                            raise Fault("发送前工程身份改变，请重新绑定")
+                    guard()
+                if t["calls"] >= t["limit"] or budget < projected:
+                    raise Fault("调用次数或预算不足，已停止")
+                t["calls"] += 1
+                t["usage"].append(
+                    dict(
+                        tokens=None,
+                        estimated=projected,
+                        input_bytes=len(pack(messages).encode()),
+                        stage=label,
+                        outcome="在途",
+                        time=now(),
+                    )
+                )
+                event(t, label + " · 请求模型 " + str(t["calls"]))
+
+            def account(outcome, tokens=None, estimated=None):
+                nonlocal budget
+                item = t["usage"][-1]
+                spent = tokens or projected
+                item.update(
+                    outcome=outcome,
+                    tokens=tokens,
+                    charged_to_budget=spent,
+                    estimated=estimated or projected,
+                    cached=metrics.get("cached"),
+                )
+                budget -= spent
+                state.update(
+                    remaining=budget, spent=t["budget"] - budget, exceeded=budget < 0
+                )
 
             def retry():
-                nonlocal budget
                 guard()
                 if (
                     t["calls"] + 1 >= t["limit"]
-                    or budget < 2 * (inp + 2400) + state["reserved"]
+                    or budget < 2 * projected + state["reserved"]
                     or final
                 ):
                     raise Fault("服务要求流式生成，剩余预算不足，未重试")
-                if registry.current() != (cfg, key):
-                    raise Fault("模型或授权已改变")
-                t["calls"] += 1
-                budget -= inp + 2400
-                t["usage"].append(
-                    dict(tokens=None, estimated=inp + 2400, rejected=True)
-                )
-                event(t, "服务要求流式生成，使用剩余预算重试一次")
+                account("服务拒绝非流式，用量未知")
+                begin_request("按授权重试流式")
 
             def progress(text):
                 with mutex:
                     previews[t["id"]] = text
 
             metrics = {}
+            begin_request(stage)
             with mutex:
                 waiting[t["id"]] = (time.monotonic(), metrics)
             try:
@@ -254,24 +295,19 @@ def run(t, p, context, cfg, key, cancel):
                     progress=progress,
                     timing=metrics,
                 )
+            except Exception:
+                if t["usage"][-1]["outcome"] == "在途":
+                    account("中断或拒绝，用量未知")
+                raise
             finally:
                 with mutex:
                     waiting.pop(t["id"], None)
                 t.setdefault("timings", []).append(metrics.copy())
+            account("已收到" if tokens else "未回报用量", tokens, inp + estimate(raw))
             guard()
             progress("")
-            spent = tokens or (inp + estimate(raw))
-            budget -= spent
-            t["usage"].append(
-                dict(
-                    tokens=tokens,
-                    estimated=inp + estimate(raw),
-                    input_bytes=len(pack(messages).encode()),
-                    cached=metrics.get("cached"),
-                    stage=stage,
-                )
-            )
-            state.update(remaining=budget, spent=t["budget"] - budget)
+            if budget < 0:
+                event(t, "服务用量超出软预算，禁止后续请求，实际费用未知")
             try:
                 step = Step.model_validate_json(raw)
                 if step.action not in TOOLS:
@@ -285,13 +321,11 @@ def run(t, p, context, cfg, key, cancel):
                 )
                 event(t, "拒收格式或工具，允许一次纠正")
                 continue
-            if step.action not in ("ask", "finish"):
-                with registry.lock:
-                    if registry.current() == (cfg, key):
-                        registry.stats.setdefault(
-                            registry.state["default"], {"calls": 0}
-                        ).setdefault("tools", "结构化工具请求已校验")
-            sig = step.model_dump_json()
+            if budget < 0 and step.action not in ("finish", "ask"):
+                raise Fault("已超出任务软预算，未继续执行工具或模型请求")
+            sig = step.model_dump_json(
+                exclude={"summary", "preferences", "constraints"}
+            )
             if sig in seen:
                 if p and not final and not t.get("summarize"):
                     t["summarize"] = True
@@ -339,17 +373,16 @@ def run(t, p, context, cfg, key, cancel):
                     )
                 )
                 t["rounds"].append(reports)
-                t["reports"] = reports
                 failed = all(r["status"] == "FAIL" for r in reports)
                 if step.action == "finish" and not failed:
                     if p:
                         event(t, "交付前再次复核")
-                        try:
-                            probe(p, context)
-                        except Exception:
-                            t["reports"] = []
-                            raise
+                        if rows and current_checks(p, context, guard) != rows:
+                            raise Fault("官方检查结果已改变，请重新审查")
+                        probe(p, context)
                     guard()
+                    t["reports"] = reports
+                    t["delivery"] = "final"
                     t["status"] = (
                         "待人工核实"
                         if reports[0]["status"] == "UNKNOWN"
@@ -384,8 +417,15 @@ def run(t, p, context, cfg, key, cancel):
                     if hits:
                         event(t, f"复用 {hits} 条快照查询")
                     if (
-                        hits
-                        or (isinstance(result, dict) and result.get("total") == 0)
+                        hits == (len(step.requests) if step.action == "batch" else 1)
+                        or (
+                            isinstance(result, dict)
+                            and (
+                                result.get("total") == 0
+                                or result.get("matches") == []
+                                and "results" not in result
+                            )
+                        )
                         or step.action in ("summary", "checks", "context")
                     ):
                         misses += 1
@@ -404,11 +444,33 @@ def run(t, p, context, cfg, key, cancel):
                     continue
                 if misses >= 2:
                     t["summarize"] = True
+            guard()
+            with registry.lock:
+                if registry.current() == (cfg, key):
+                    registry.stats.setdefault(
+                        registry.state["default"], {"calls": 0}
+                    ).setdefault("tools", "已处理结构化工具请求")
             encoded = pack(result)
             if len(encoded) > 12000:
                 raise Fault("查询过大，请缩小范围")
             eid = "E" + str(1 + max(int(k[1:]) for k in proof))
-            proof[eid] = result
+            # 附件可以被引用，但其中同名 matches 字段不能伪装成工程端点。
+            if step.action in ("firmware", "module"):
+                proof[eid] = {}
+            elif step.action == "batch":
+                children = (
+                    result.get("results", []) if len(step.requests) > 1 else [result]
+                )
+                proof[eid] = {
+                    "matches": [
+                        row
+                        for op, child in zip(step.requests, children)
+                        if op.action not in ("firmware", "module")
+                        for row in child.get("matches", [])
+                    ]
+                }
+            else:
+                proof[eid] = result
             t["evidence"][eid] = record(t, step.action, step.query, result)
             if (
                 estimate(pack(messages)) + estimate(encoded) + estimate(raw) + 2600
@@ -436,42 +498,104 @@ def run(t, p, context, cfg, key, cancel):
         incomplete(t, "无法处理输入，请核对资料格式")
     finally:
         t["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-        t["running"] = False
         with mutex:
-            event(t, t["status"])
-            previews.pop(t["id"], None)
-            running.pop(t["id"], None)
+            try:
+                if cancel.is_set():
+                    incomplete(t, "用户取消")
+                elif t.get("delivery") in ("checks", "final"):
+                    try:
+                        guard()
+                    except Fault as exc:
+                        incomplete(t, str(exc))
+                t["running"] = False
+                event(t, t["status"])
+            finally:
+                previews.pop(t["id"], None)
+                running.pop(t["id"], None)
+
+
+def saved_task(path):
+    try:
+        task = json.loads(path.read_text("utf8"))
+        if (
+            not isinstance(task, dict)
+            or task.get("id") != path.stem
+            or not all(
+                k in task
+                for k in (
+                    "mode",
+                    "created",
+                    "status",
+                    "events",
+                    "turns",
+                    "reports",
+                    "steps",
+                )
+            )
+        ):
+            raise ValueError()
+    except (ValueError, OSError):
+        raise Fault("任务记录损坏或不可用，已保留原文件") from None
+    if task.get("running") and path.stem not in running:
+        task["running"] = False
+        incomplete(task, "进程中断")
+        for u in task.get("usage", []):
+            if u.get("outcome") == "在途":
+                u["outcome"] = "进程中断，用量未知"
+    if "delivery" not in task and task["status"] not in ("待人工核实", "限定检查通过"):
+        task["reports"] = []
+    return task
+
+
+def accounted(task):
+    return sum(
+        u.get("charged_to_budget") or u.get("tokens") or u.get("estimated") or 0
+        for x in [task, *task.get("previous", [])]
+        for u in x.get("usage", [])
+    )
 
 
 def dispatch(action, v, cache, lock, cli):
     i = v.get("id", "")
-    if i and uuid4_check(i) == False:
+    if i and not uuid4_check(i):
         raise Fault("任务编号无效")
     path = directory / (i + ".json")
     with mutex:
+        if action == "cancel" and i in running:
+            running[i].set()
+            return {}
         if action == "history":
-            return [
-                dict(id=x.stem, mode=a["mode"], time=a["created"], status=a["status"])
-                for x in sorted(
-                    directory.glob("*.json"),
-                    key=lambda x: x.stat().st_mtime,
-                    reverse=True,
-                )
-                for a in [json.loads(x.read_text("utf8"))]
-            ]
-        old = json.loads(path.read_text("utf8")) if i else {}
+            rows = []
+            for x in sorted(
+                directory.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True
+            ):
+                if not uuid4_check(x.stem):
+                    continue
+                try:
+                    a = saved_task(x)
+                    rows.append(
+                        dict(
+                            id=x.stem,
+                            mode=a["mode"],
+                            time=a["created"],
+                            status=a["status"],
+                        )
+                    )
+                except Fault:
+                    rows.append(
+                        dict(
+                            id=x.stem, mode="记录损坏", time=None, status="已保留原文件"
+                        )
+                    )
+            return rows
+        old = saved_task(path) if i else {}
         if action == "get":
-            if old.get("running") and i not in running:
-                old.update(running=False, status="进程中断")
             if i in waiting:
                 began, metrics = waiting[i]
                 old["waiting"] = dict(
                     metrics, elapsed_ms=round((time.monotonic() - began) * 1000)
                 )
             return dict(old, preview=previews.get(i, ""))
-        if action == "cancel" and i in running:
-            running[i].set()
-            return {}
         if i in running:
             raise Fault("任务运行中")
         if action == "delete" and i:
@@ -486,26 +610,35 @@ def dispatch(action, v, cache, lock, cli):
         p = None
         if mode != "从零设计":
             p = cache.get("project")
-            if not p or cache.get("token") != v.get("token"):
+            if (
+                not p
+                or not v.get("token")
+                or cache.get("token") != v.get("token")
+                or cache.get("sid") != v.get("sid")
+            ):
                 raise Fault("请先读取工程")
         rev = p.evidence.revision if p else None
         cfg = None
         key = ""
         if v.get("consent") is True:
-            cfg, key = registry.current()
-            if cfg != v.get("active"):
-                raise Fault("模型已切换，请重新授权")
+            with registry.lock:
+                if registry.current(resolve=False)[0] != v.get("active"):
+                    raise Fault("模型已切换，请重新授权")
+                cfg, key = registry.current()
+        profile = (
+            {k: value for k, value in cfg.items() if k != "epoch"} if cfg else None
+        )
         if old and (
             old.get("project_id") != (p.uuid if p else None)
             or old["revision"] != rev
             or old["mode"] != mode
-            or old["model"] != cfg
+            or old["model"] != profile
         ):
             raise Fault("工程、模式或模型改变，请新建任务")
         t = dict(
             id=i or uuid4().hex,
             created=old.get("created", now()),
-            model=cfg,
+            model=profile,
             mode=mode,
             run_id=uuid4().hex,
             experiment_group=None,
@@ -525,13 +658,14 @@ def dispatch(action, v, cache, lock, cli):
             firmware=v.get("firmware", {}),
             status="执行中",
             running=True,
-            limit=min(8, max(1, int(v.get("limit", 4)))),
-            budget=min(100000, int(v.get("budget", 40000))),
+            limit=int(v.get("limit", 4)),
+            budget=int(v.get("budget", 40000)),
             calls=0,
             usage=[],
             events=[],
             evidence={},
-            reuse=old.get("evidence", {}) if p else {},
+            delivery="draft",
+            prior_spent=accounted(old),
             steps=[],
             reports=[],
             rounds=[],
@@ -539,12 +673,21 @@ def dispatch(action, v, cache, lock, cli):
             questions=[],
             cost=None,
         )
+        if not 1 <= t["limit"] <= 8 or not 1 <= t["budget"] <= 100000:
+            raise Fault("请求上限为 1 至 8 次，任务累计软预算为 1 至 100000 Token")
+        if not isinstance(t["allowed_words"], list) or not all(
+            isinstance(w, str) for w in t["allowed_words"]
+        ):
+            raise Fault("公开检索词必须是独立字符串列表")
         if old:
+            if old.get("running"):
+                raise Fault("任务正在运行")
             t["previous"] = old.get("previous", []) + [
                 {
                     k: old[k]
                     for k in (
                         "run_id",
+                        "status",
                         "steps",
                         "events",
                         "reports",

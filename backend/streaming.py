@@ -216,7 +216,7 @@ def decode(response, local, key, stats, guard, progress, received=lambda: None):
         if end:
             break
     guard()
-    if not end:
+    if not end or finish is None:
         raise Fault("流式响应不完整，缺少结束事件")
     raw = "".join(pieces)
     if tool or args or finish == "tool_calls":
