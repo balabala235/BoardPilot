@@ -1,4 +1,5 @@
 import { Studio } from "./Studio";
+import { Workshop } from "./Workshop";
 import { Models } from "./Models";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -115,6 +116,7 @@ function MapView({ doc, pick }: { doc: Doc; pick: (p: Part) => void }) {
 }
 function App() {
   const [studio, show] = useState(true);
+  const [execution, buildBoard] = useState(false);
   const [status, setStatus] = useState<Status>(),
     [project, setProject] = useState<Project>(),
     [sid, setSid] = useState("");
@@ -441,11 +443,23 @@ function App() {
           <SlidersHorizontal size={15} />
           设置
         </button>
-        <button onClick={() => show(!studio)}>
+        <button
+          className="execution-tab"
+          aria-pressed={execution}
+          onClick={() => buildBoard(!execution)}
+        >
+          {execution ? "返回工作台" : "工程执行"}
+        </button>
+        <button
+          onClick={() => {
+            buildBoard(false);
+            show(!studio);
+          }}
+        >
           {studio ? "工程浏览" : "决策工作台"}
         </button>
       </header>
-      <div hidden={!studio}>
+      <div hidden={!studio || execution}>
         <Studio
           sessions={status?.sessions || []}
           request={request}
@@ -459,7 +473,10 @@ function App() {
           browse={() => show(false)}
         />
       </div>
-      {!studio && (
+      <div hidden={!execution}>
+        <Workshop visible={execution} />
+      </div>
+      {!studio && !execution && (
         <main>
           <aside>
             <h4>
@@ -630,7 +647,7 @@ function App() {
         </button>
         <span className="latest">{error || logs[0]}</span>
         <span className="ok">
-          <ShieldCheck size={14} /> 只读
+          <ShieldCheck size={14} /> {execution ? "仅限隔离副本" : "浏览只读"}
         </span>
         {status?.bridge}
       </footer>

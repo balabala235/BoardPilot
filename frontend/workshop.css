@@ -1,0 +1,145 @@
+.execution-tab,
+.workshop button[aria-pressed="true"],
+.workshop .picked {
+  color: var(--mint);
+  border-color: #427f79;
+}
+.workshop {
+  grid-template-columns: clamp(205px, 17vw, 275px) minmax(420px, 1fr) clamp(
+      270px,
+      23vw,
+      370px
+    );
+  overflow-wrap: anywhere;
+}
+.workshop article {
+  padding: 16px clamp(18px, 3vw, 50px) 48px;
+}
+.workshop h2 {
+  font-size: 22px;
+  letter-spacing: 0.02em;
+  margin: 8px 0 18px;
+}
+.workshop h3 {
+  margin: 25px 0 12px;
+}
+.workshop .row strong,
+.workshop b {
+  color: var(--mint);
+}
+.workshop .brief {
+  max-width: 720px;
+  margin: 5vh auto;
+}
+.workshop textarea,
+.workshop select {
+  display: block;
+  width: 100%;
+  margin: 8px 0 20px;
+}
+.workshop textarea {
+  height: 175px;
+  resize: vertical;
+  padding: 14px;
+  font-size: 15px;
+}
+.workshop .accent {
+  background: var(--mint);
+  color: #09211e;
+  font-weight: 650;
+  border: 0;
+  padding: 10px 15px;
+  justify-content: center;
+}
+.workshop button.accent:hover {
+  background: #a2f1e3;
+}
+.workshop .run-card {
+  display: grid;
+  gap: 5px;
+  text-align: left;
+  width: 100%;
+  margin: 9px 0;
+  padding: 12px;
+  line-height: 1.55;
+}
+.workshop .run-card b {
+  color: #c7d8e9;
+  font-weight: 400;
+}
+.workshop details,
+.workshop .scope {
+  background: #1a2532;
+  padding: 14px;
+  margin: 14px 0;
+  border-radius: 8px;
+}
+.workshop summary {
+  cursor: pointer;
+  color: #bcd0e5;
+}
+.workshop .attention {
+  padding: 12px;
+  border-left: 3px solid #efb555;
+  background: #322a21;
+  color: #ffcf87;
+}
+.workshop .canvas {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 14px 0;
+  overflow: hidden;
+  background: #070b0f;
+  cursor: zoom-in;
+}
+.workshop .canvas img {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  height: clamp(310px, 49vh, 740px);
+}
+.workshop .enlarged {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #080c10ed;
+  justify-content: center;
+  cursor: zoom-out;
+}
+.workshop .enlarged img {
+  max-width: 96vw;
+  max-height: 95vh;
+}
+.workshop .trace {
+  font-size: 13px;
+  color: #b5c9db;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  margin: 0;
+}
+.workshop .trace:first-of-type {
+  color: var(--mint);
+}
+.workshop .location {
+  user-select: all;
+  color: #acc6de;
+  font-size: 13px;
+}
+.workshop section button {
+  width: 100%;
+  margin: 8px 0;
+  justify-content: center;
+}
+.workshop table {
+  font-size: 12px;
+  white-space: normal;
+}
+.workshop th,
+.workshop td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workshop aside > button:first-child {
+  width: 100%;
+}
