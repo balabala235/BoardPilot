@@ -19,6 +19,7 @@ from .changes import manifest
 from .cli import Fault
 from .facts import build, parse
 from .native import session
+from .requirements import check_readback, parse_requirements
 
 
 def inspect_base(job):
@@ -282,6 +283,8 @@ def verify(job, raw, ends, bom, layout, outline, marks, route):
         or rectangle(outlines[0]["path"]) != rectangle(outline)
     ):
         raise Fault("板框与授权不符")
+    if job.state.get("requirements"):
+        check_readback(job.state["requirements"], outlines[0]["path"], live)
     lines = [
         v
         for k, v in design.items()
@@ -391,6 +394,9 @@ def execute(job):
     t = job.tx
     op = t.scope["operation"]
     p, parts = op["plan"], op["parts"]
+    rules = parse_requirements(job.text, job.existing and job.existing["color"])
+    if rules != op["requirements"] or rules != job.state["requirements"]:
+        raise Fault("用户约束与授权记录不符")
     if check_plan(p, parts, job.existing, job.text) != op["calculation"]:
         raise Fault("电气检查结果已变")
     index = 2 if t.source else 1
@@ -526,6 +532,11 @@ def audit_closed(folder):
     p = state["plan"]
     if (
         p != op["plan"]
+        or state.get("requirements") != op.get("requirements")
+        or (
+            "requirements" in op
+            and parse_requirements(state["request"]) != op["requirements"]
+        )
         or op["parts"] != state["parts"]
         or check_plan(p, state["parts"], None, state["request"]) != op["calculation"]
     ):

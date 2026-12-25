@@ -8,15 +8,16 @@ import time
 from uuid import uuid4
 
 from .acceptance import canonical
-from .branch import design
 from .access import Catalog, Grant, authorized_model
-from .design import locks_for
+from .branch import design
 from .changes import manifest
 from .cli import Fault, now
+from .design import locks_for
 from .execution import Transaction
 from .meter import policy, safe_path, workspace
 from .native import project_file, session
 from .providers import registry
+from .requirements import parse_requirements
 
 lock = threading.RLock()
 jobs = {}
@@ -162,6 +163,8 @@ class Job:
 
     def plan(self):
         t = self.tx
+        rules = parse_requirements(self.text, self.existing and self.existing["color"])
+        self.state["requirements"] = rules
         if self.source and not hasattr(t, "baseline"):
             self.report("只读提取原理图和 PCB，锁定原有图元")
             from .fabrication import inspect_base
@@ -200,7 +203,11 @@ class Job:
             self.state["parts"] = {**self.parts, **selected["parts"]}
         if self.signature() in self.history:
             raise Fault("与失败计划重复，终止纠错")
-        op = {"type": "append" if self.source else "create", **selected}
+        op = {
+            "type": "append" if self.source else "create",
+            "requirements": rules,
+            **selected,
+        }
         if self.source:
             t.verify_path()
         else:
