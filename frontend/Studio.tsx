@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CircuitBoard,
   FileSearch,
+  FolderOpen,
   GitBranch,
   PanelLeft,
   History,
@@ -33,6 +34,8 @@ export function Studio({
   project,
   settings,
   browse,
+  importLocal,
+  copyPath,
   request,
   configuring,
   feedback,
@@ -97,7 +100,8 @@ export function Studio({
         t.revision === project?.evidence.revision);
   const fromReview = !!t && mode !== t.mode;
   const hasBase = mode === modes[0] || !!(source ? origin : project);
-  const needsWindow = mode !== modes[0] && !source;
+  const reviewing = job?.status === "交付" && !job.archive_warning;
+  const needsWindow = mode !== modes[0] && !source && !job;
   const livePreview = view !== "任务" && project && !needsWindow;
   const free =
     !task?.running &&
@@ -233,15 +237,28 @@ export function Studio({
   function pickJob(id: string) {
     select({ kind: "native", id });
   }
+  function continueDelivery(m: string) {
+    if (!reviewing || !job) return;
+    start(m, job.id);
+    if (text.trim()) {
+      drafts.current.delete(key());
+      ask(text);
+    }
+  }
   async function submit(kind: "local" | "model" | "native") {
     const native = kind === "native";
     const ai = kind !== "local";
+    const nextMode = reviewing ? modes[2] : mode;
+    const target = reviewing && job ? job.id : source;
     const link = t && (native || fromReview || !!t.model !== ai);
     const body = {
       ...files,
-      mode,
-      source,
-      text,
+      mode: nextMode,
+      source: target,
+      text:
+        reviewing && !ai && !text.trim()
+          ? "复核交付时的端点、保存重开及官方检查记录"
+          : text,
       locks,
       ...(link
         ? { parent: t.id, parent_run: t.run_id }
@@ -249,7 +266,7 @@ export function Studio({
           ? { id: t.id }
           : {}),
       ...(!native
-        ? { sid: source ? "" : sid, token: source ? "" : token, limit, budget }
+        ? { sid: target ? "" : sid, token: target ? "" : token, limit, budget }
         : {}),
     };
     const notice = native
@@ -260,9 +277,10 @@ export function Studio({
           " 次。任务累计软预算 " +
           budget +
           " Token。需求、追问、前序摘要和锁定条件" +
-          (mode === modes[0]
+          (nextMode === modes[0]
             ? "，不读取工程"
-            : "，发送脱敏文档索引、器件、坐标、脚号、网络及检查摘要") +
+            : "，发送脱敏文档索引、器件、坐标、脚号、网络及检查摘要" +
+              (target ? "，含交付支路的标称参数与计算值" : "")) +
           "。模型可读附件的全部字段 " +
           (Object.keys(files).join("、") || "无") +
           "。软预算不能保证费用封顶。"
@@ -270,6 +288,8 @@ export function Studio({
     if (await act("start", native ? "native" : "analysis", body, notice)) {
       filterBy("全部");
       drafts.current.delete(key());
+      setMode(nextMode);
+      base(target);
       ask("");
       top();
     }
@@ -291,7 +311,7 @@ export function Studio({
         drafts.current.delete(key());
         ask("");
       }
-      if (verb !== "open") top();
+      top();
     }
   }
   return (
@@ -313,11 +333,56 @@ export function Studio({
         >
           ＋ 新建任务
         </button>
+        <button
+          className="nav"
+          disabled={!!busy || submitting || task?.running}
+          onClick={() => importLocal(() => start(modes[2]))}
+        >
+          <FolderOpen size={16} />
+          打开本地工程
+        </button>
         <button className="nav" onClick={browse}>
           <CircuitBoard size={16} />
-          工程浏览
+          浏览窗口数据
           <ArrowRight size={14} />
         </button>
+        {delivered.length > 0 && (
+          <div className="project-list">
+            <h4>
+              我的工程 <small>{delivered.length} 份交付</small>
+            </h4>
+            {delivered
+              .filter(
+                (x) => !x.source || !delivered.some((d) => d.id === x.source),
+              )
+              .map((first) => {
+                const versions = [
+                  first,
+                  ...delivered.filter((x) => x.source === first.id).reverse(),
+                ];
+                return (
+                  <div key={first.id} className="versions">
+                    <span>{describe(first)}</span>
+                    {versions.map((x) => (
+                      <button
+                        className="nav"
+                        key={x.id}
+                        disabled={submitting}
+                        onClick={() => pickJob(x.id)}
+                        aria-pressed={
+                          reviewing ? job?.id === x.id : source === x.id
+                        }
+                        title={x.request}
+                      >
+                        <GitBranch size={13} />
+                        {x.source ? "改版" : "初版"} · {x.id.slice(0, 6)}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+          </div>
+        )}
         {project && (
           <>
             <h3>当前窗口 · {project.name}</h3>
@@ -416,12 +481,17 @@ export function Studio({
           <span className="eyebrow">
             {view !== "任务"
               ? "窗口只读 · " + project?.name
-              : job
-                ? "独立副本"
-                : projectLabel}
+              : reviewing && job
+                ? "交付快照 · " + job.id.slice(0, 6)
+                : job
+                  ? "独立副本"
+                  : projectLabel}
           </span>
         </div>
         {msg && <div role="alert">{msg}</div>}
+        {copyPath && needsWindow && (
+          <p className="location">当前窗口 · 工作副本 · {copyPath}</p>
+        )}
         {feedback && (needsWindow || !busy) && (
           <p role="status">
             {String(feedback).includes("OFFLINE")
@@ -494,7 +564,22 @@ export function Studio({
             )}
           </>
         ) : job ? (
-          <NativeReport key={job.id} job={job} run={run} pending={submitting} />
+          <NativeReport
+            key={job.id}
+            job={job}
+            run={run}
+            pending={submitting}
+            askPart={(ref) => {
+              if (!text.trim())
+                ask(
+                  "请结合此板的实际连接和选型依据，说明 " +
+                    ref +
+                    " 的作用与需要复核的参数。",
+                );
+              else ask(text + " " + ref);
+              conversation.current?.querySelector("textarea")?.focus();
+            }}
+          />
         ) : (
           <>
             {!t && (
@@ -621,11 +706,13 @@ export function Studio({
         </div>
         <p className="subline">
           {mode} ·{" "}
-          {job
-            ? job.source
-              ? "基于交付 " + job.source.slice(0, 6)
-              : "原生工程"
-            : projectLabel}
+          {reviewing && job
+            ? "交付快照 " + job.id.slice(0, 6)
+            : job
+              ? job.source
+                ? "基于交付 " + job.source.slice(0, 6)
+                : "原生工程"
+              : projectLabel}
         </p>
         {task && (
           <div className="pulse" role="status">
@@ -648,15 +735,65 @@ export function Studio({
           </button>
         )}
         {source && !job && <p>仅使用交付快照，未重新运行 EDA 检查。</p>}
-        {job?.status === "交付" && (
+        {reviewing && job && (
           <>
-            <button className="primary" onClick={() => start(modes[2], job.id)}>
-              审查此工程
-            </button>
-            <button className="next" onClick={() => start(modes[1], job.id)}>
+            <textarea
+              aria-label="关于交付工程的问题"
+              disabled={submitting || !!livePreview}
+              placeholder="继续询问这块板的器件、接线或功耗，也可描述希望改动的功能…"
+              value={text}
+              onChange={(e) => ask(e.target.value)}
+            />
+            <div className="submit-row">
+              <button
+                disabled={submitting || !!livePreview}
+                onClick={() => submit("local")}
+              >
+                本机复核
+              </button>
+              <button
+                className="primary"
+                disabled={submitting || !!livePreview || !text.trim()}
+                onClick={() => submit("model")}
+              >
+                {cfg ? "向 AI 提问" : "配置模型"}
+              </button>
+            </div>
+            <p className="scope-caption">
+              基于这次交付记录。未读取手动编辑，也未重新运行 DRC。
+            </p>
+            <button
+              className="next"
+              disabled={submitting || !!livePreview}
+              onClick={() => continueDelivery(modes[1])}
+            >
               {job.source ? "只读改版规划" : "基于此板改版"}
               <ArrowRight size={14} />
             </button>
+            <button
+              disabled={submitting || !!livePreview}
+              onClick={() => continueDelivery(modes[2])}
+            >
+              审查此工程
+            </button>
+            {history.items.some(
+              (x) => x.kind === "analysis" && x.source === job.id,
+            ) && (
+              <details className="options">
+                <summary>此版本的对话与检查</summary>
+                {history.items
+                  .filter((x) => x.kind === "analysis" && x.source === job.id)
+                  .map((x) => (
+                    <button
+                      key={x.id}
+                      disabled={submitting}
+                      onClick={() => select(x)}
+                    >
+                      {describe(x)}
+                    </button>
+                  ))}
+              </details>
+            )}
           </>
         )}
         {job &&

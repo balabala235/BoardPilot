@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, consent } from "./Models";
 import type { Job } from "./Workshop";
+import { describeRules } from "./requirements";
 
 export type Kind = "analysis" | "native";
 export type Ref = { kind: Kind; id: string };
@@ -222,6 +223,10 @@ export function useTasks(configuring: boolean, settings: () => void) {
               job.plan.led +
               " / " +
               job.plan.resistor +
+              "\n已识别的要求  " +
+              (describeRules(job.requirements).join(" · ") ||
+                "请逐项核对需求原文") +
+              "\n未列出的条件无法自动保证，请先核对原文、极性和尺寸。" +
               "\n仅授权本次方案写入一次，保存并重开核验。确认执行？",
           )
         )
@@ -232,7 +237,13 @@ export function useTasks(configuring: boolean, settings: () => void) {
       const result = await taskApi(verb, body);
       if (current !== generation.current) return;
       if (verb === "open") {
-        say("已请求专业版打开交付工程");
+        say(
+          (result.reused
+            ? "工作副本已在专业版打开。"
+            : "已打开独立工作副本。") +
+            "手动保存不会更改交付原件。查看最新内容请刷新并连接该窗口。" +
+            result.path,
+        );
         return;
       }
       if (verb === "delete") {

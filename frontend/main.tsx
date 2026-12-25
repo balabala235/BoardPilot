@@ -1,5 +1,5 @@
 import { Studio } from "./Studio";
-import { Models } from "./Models";
+import { api, Models } from "./Models";
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -22,6 +22,7 @@ import {
   PanelLeft,
   ArrowRight,
   FileText,
+  FolderOpen,
 } from "lucide-react";
 import "./style.css";
 
@@ -66,6 +67,7 @@ type Project = {
 type Session = { id: string; label: string; headless: boolean };
 type Status = {
   sessions: Session[];
+  imported?: { session: string; path: string };
   version: string;
   bridge: string;
   model: { enabled: boolean; provider: string; model: string; remote: boolean };
@@ -126,6 +128,7 @@ function App() {
     [search, filter] = useState(""),
     [focus, pick] = useState("");
   const [settings, configure] = useState(false);
+  const copy = status?.imported;
   const [logOpen, expand] = useState(false);
   const token = useRef(""),
     active = useRef(false),
@@ -237,15 +240,63 @@ function App() {
     }, 15000);
     return () => clearInterval(t);
   }, [project, sid]);
+  async function bind(id: string) {
+    clear();
+    setSid(id);
+    if (!id) return;
+    const binding = await request("select", { sid: id });
+    token.current = binding.token;
+    setProject(await request("read", { sid: id, token: binding.token }));
+  }
   function read(id: string) {
-    run("绑定并读取工程", async () => {
-      clear();
-      setSid(id);
-      if (!id) return;
-      const binding = await request("select", { sid: id });
-      token.current = binding.token;
-      setProject(await request("read", { sid: id, token: binding.token }));
-    });
+    run("绑定并读取工程", () => bind(id));
+  }
+  function importLocal(select?: () => void) {
+    if (
+      active.current ||
+      !confirm(
+        "选择独立目录中的 .eprj3。配套文件将复制到本机隔离目录，在专业版后台读取，原件不变，不发送给模型。打开后替换上一个后台导入，不关闭你的窗口。",
+      )
+    )
+      return;
+    run(
+      "请选择本机工程文件",
+      async () => {
+        const opened = await api("tasks/import", {
+          kind: "native",
+          confirm: true,
+        });
+        if (opened.cancelled) return;
+        wait("正在核对后台副本的原理图与 PCB，首次读取可能需要一两分钟");
+        const state = await request("status");
+        if (
+          state.imported?.session !== opened.session ||
+          !state.sessions.some(
+            (s: Session) => s.id === opened.session && s.headless,
+          )
+        )
+          throw Error("工作副本窗口未就绪，请刷新窗口后选择");
+        select?.();
+        setStatus(state);
+        await bind(opened.session);
+      },
+      false,
+    );
+  }
+  function disconnect() {
+    if (!copy) return;
+    run(
+      "关闭导入的后台副本",
+      async () => {
+        await api("tasks/disconnect", { kind: "native", id: copy.session });
+        if (sid === copy.session) {
+          clear();
+          setSid("");
+        }
+        setStatus(await request("status"));
+      },
+      false,
+    );
   }
   function exportFile() {
     run("导出快照", async () => {
@@ -420,10 +471,16 @@ function App() {
           value={sid}
           onChange={(e) => read(e.target.value)}
         >
-          <option value="">选择已打开的 EDA 窗口</option>
+          <option value="">连接已有 EDA 窗口（可选）</option>
           {status?.sessions.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.label} · {s.headless ? "后台" : "窗口"} {s.id.slice(0, 6)}
+              {s.label} ·{" "}
+              {s.id === copy?.session
+                ? "导入副本"
+                : s.headless
+                  ? "后台"
+                  : "窗口"}{" "}
+              {s.id.slice(0, 6)}
             </option>
           ))}
         </select>
@@ -434,8 +491,13 @@ function App() {
           <RefreshCw size={15} />
           刷新{sid ? "工程" : "窗口"}
         </button>
+        {copy && (
+          <button disabled={!!busy} onClick={disconnect}>
+            关闭后台副本
+          </button>
+        )}
         <span className={status ? "ok" : ""}>
-          ● {status ? "EDA 已连接" : "尚未连接"}
+          ● {status ? (project ? "已读取工程" : "EDA 桥接可用") : "尚未连接"}
         </span>
         <button onClick={() => configure(true)}>
           <SlidersHorizontal size={15} />
@@ -448,6 +510,8 @@ function App() {
       <div hidden={!studio}>
         <Studio
           request={request}
+          importLocal={importLocal}
+          copyPath={sid && copy?.session === sid ? copy.path : undefined}
           busy={!!busy}
           configuring={settings}
           feedback={error || busy}
@@ -528,19 +592,26 @@ function App() {
             {!project && !busy && (
               <div className="empty">
                 <CircuitBoard size={50} />
-                <h2>读取已有硬件工程</h2>
+                <h2>打开硬件工程</h2>
                 <p>
-                  在嘉立创 EDA 专业版打开工程，然后从顶部选择窗口。
+                  选择本机 .eprj3 文件，或从顶部连接已有窗口。
                   <br />
-                  读取会激活图页，不保存或改写设计。
+                  本地文件会在独立副本中打开。读取会激活图页。
                 </p>
-                <button onClick={discover}>
-                  检测编辑器 <ArrowRight size={16} />
+                <button className="primary" onClick={() => importLocal()}>
+                  <FolderOpen size={16} />
+                  打开本地工程
+                </button>
+                <button onClick={() => show(true)}>
+                  查看已交付工程或新建设计 <ArrowRight size={16} />
                 </button>
               </div>
             )}
             {project && (
               <>
+                {copy?.session === sid && (
+                  <p className="location">后台导入副本 · {copy.path}</p>
+                )}
                 <div className="eyebrow">
                   快照 {fmt(project.evidence.time)} ·
                   仅定期检查身份，编辑后请刷新 · 导出时复核内容
