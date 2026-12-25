@@ -230,6 +230,7 @@ def call(
     timing=None,
 ):
     from .streaming import decode, failure, NeedsStream, interruptible
+    from .meter import attempt_record
 
     base = p["base"]
     validate(base)
@@ -294,6 +295,7 @@ def call(
                     follow_redirects=False,
                     event_hooks={"request": [bind], "response": [record_first]},
                 ) as client,
+                attempt_record() as receipt,
             ):
                 stat["calls"] = stat.get("calls", 0) + 1
                 if not messages:
@@ -310,6 +312,7 @@ def call(
                     if key and any(key in x for x in names):
                         raise Fault("响应包含敏感内容")
                     stat[field] = "成功"
+                    receipt["ok"] = True
                     return names, None
                 body = dict(model=p["model"], messages=messages, stream=streaming)
                 if local:
@@ -390,6 +393,7 @@ def call(
                 if type(tokens) != int or tokens <= 0:
                     tokens = None
                 stat.update(inference="成功", tokens=tokens)
+                receipt.update(ok=True, tokens=tokens)
                 try:
                     parsed = json.loads(out)
                     if key and key in json.dumps(parsed, ensure_ascii=False):

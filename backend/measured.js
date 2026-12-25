@@ -2,6 +2,9 @@
 const start=Date.now(); let schMs=0,pcbMs=0;
 const p = await eda.dmt_Project.getCurrentProjectInfo();
 if (!p?.uuid) return null;
+const controlled = typeof __CLI__ !== "undefined" && __CLI__.args?.verify === true;
+const checks = [];
+if (controlled && __CLI__.args.project !== p.uuid) throw Error("STALE");
 const identity = {
   uuid: p.uuid,
   name: p.friendlyName,
@@ -64,6 +67,7 @@ for (const b of p.data) {
         "Protel2",
       );
       pages.push({ id: s.uuid, name: s.name, page_ids:s.page.map(x=>x.uuid), parts, netlist: await f.text() });
+      if (controlled) checks.push({type:"sch",id:s.page[0].uuid,issues:await eda.sch_Drc.check(true,false,true)});
     } catch (e) {
       errors.push({
         scope: "SCH",
@@ -87,6 +91,16 @@ for (const b of p.data) {
       }));
       const net = JSON.parse(await eda.pcb_Net.getNetlist());
       if (net.projectId !== p.uuid) throw Error("PCB_ID");
+      if (controlled) {
+        const passed = await eda.pcb_Drc.check(true,false,false);
+        const issues = passed === true ? [] : await eda.pcb_Drc.check(true,false,true);
+        const texts=(await eda.pcb_PrimitiveString.getAll()).map(t=>({
+          id:t.getState_PrimitiveId(),text:t.getState_Text(),x:t.getState_X(),y:t.getState_Y(),layer:t.getState_Layer()
+        }));
+        checks.push({type:"pcb",id:b.pcb.uuid,passed,issues,texts,
+          traces:(await eda.pcb_PrimitiveLine.getAll()).length,
+          rules:[net.designRule,net.netClass,net.differentialPair]});
+      }
       pcbs.push({
         id: b.pcb.uuid,
         name: b.pcb.name,
@@ -109,4 +123,4 @@ const end = await eda.dmt_Project.getCurrentProjectInfo();
 const ids=end?.data?.flatMap(b=>[b.schematic?.uuid,...(b.schematic?.page||[]).map(g=>g.uuid),b.pcb?.uuid].filter(Boolean));
 if(end?.uuid!==p.uuid||end.friendlyName!==identity.name||JSON.stringify(ids)!==JSON.stringify(identity.documents))throw Error("STALE");
 // 工程树还可能含空板、拼板等非电气节点，只对承载原理图或 PCB 的板计数。
-return { identity, board_count:p.data.filter(b=>b.schematic || b.pcb).length, pages, pcbs, errors, timings:{schMs,pcbMs:Date.now()-start-schMs} };
+return { identity, board_count:p.data.filter(b=>b.schematic || b.pcb).length, pages, pcbs, errors, ...(controlled ? {checks} : {}), timings:{schMs,pcbMs:Date.now()-start-schMs} };
