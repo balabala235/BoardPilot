@@ -161,9 +161,9 @@ class Job:
             proposal = self.reuse["plan"]
             with session(t.cli) as ed:
                 codes = [proposal[k] for k in ("led", "resistor", "port")]
-                queries=[self.reuse["parts"][code]["model"] for code in codes]
-                lookup(ed, queries+codes, self.parts)
-                if not set(codes)<=self.parts.keys():
+                queries = [self.reuse["parts"][code]["model"] for code in codes]
+                lookup(ed, queries + codes, self.parts)
+                if not set(codes) <= self.parts.keys():
                     raise Fault("目录未能再次核实所选料号")
                 bom = resolve(ed, codes, self.parts)
             calc = check_plan(proposal, bom, self.existing, self.text)
@@ -209,7 +209,14 @@ class Job:
             t.verify_path()
         t.guard()
         digest = t.offer(
-            {"target": str(t.path), "identity": t.identity, "operation": op}
+            {
+                "target": str(t.path),
+                "identity": t.identity,
+                "operation": op,
+                "revision": t.baseline.revision if self.source else None,
+                "sourceEnds": self.state.get("oldEnds", []),
+                "scope": "append-only" if self.source else "new",
+            }
         )
         self.state.update(status="待授权", digest=digest, project=t.identity["name"])
 
@@ -313,7 +320,7 @@ def dispatch(action, v):
                 return {"ok": True}
             from base64 import b64encode
 
-            if v.get("view") not in ("pcb", "sch"):
+            if v.get("view") not in ("pcb", "sch", "assembly"):
                 raise Fault("视图不可用")
             image = root / "runs" / key / (v["view"] + ".png")
             safe_path(image)
@@ -323,6 +330,12 @@ def dispatch(action, v):
             return {"src": "data:image/png;base64," + b64encode(data).decode("ascii")}
         if action == "get":
             state = copy.deepcopy(j.state) if j else persisted(root, key)
+            if (
+                state.get("threeD")
+                and (root / "runs" / key / "assembly.png").is_file()
+                and "assembly" not in state.get("previews", [])
+            ):
+                state.setdefault("previews", []).append("assembly")
             if j is None and state["status"] not in ("停止", "交付", "已取消"):
                 state["status"] = "会话中止，需重新规划"
             return state
@@ -344,7 +357,8 @@ def dispatch(action, v):
                 old["source"],
             )
             j.reuse = old
-            j.state.update(prior=key, round=old["round"])
+            j.history = old.get("previousPlans", [])
+            j.state.update(prior=key, round=old["round"], previousPlans=j.history)
             jobs[j.key] = j
             j.start("规划中", j.plan)
         elif action in ("start", "correct", "answer"):
@@ -361,12 +375,15 @@ def dispatch(action, v):
             elif action == "correct":
                 if (
                     not j.state.get("failure")
-                    or len(j.history) >= 3
+                    or j.state["status"] != "停止"
+                    or (j.source and not j.state.get("recovery"))
+                    or j.state["round"] >= 3
                     or j.state.get("correction")
                 ):
                     raise Fault("无法继续纠错")
                 prior = j
                 j = Job(root, j.text, profile, j.source, j)
+                j.state.update(round=prior.state["round"] + 1, previousPlans=j.history)
                 prior.state["correction"] = j.key
                 prior.save()
             else:

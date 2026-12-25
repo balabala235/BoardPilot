@@ -146,3 +146,40 @@ class Acceptance(unittest.TestCase):
             Search.model_validate(
                 {"tool": "search", "queries": ["LED"], "script": "anything"}
             )
+
+    def test_shared_supply_split_requires_exact_geometry_and_tap(self):
+        from backend.acceptance import branch_delta
+
+        def key(i):
+            return ("main.epcb2", "PCB", "doc", "LINE", str(i))
+
+        def run(a, b, h=0):
+            return {
+                "layerId": 1,
+                "netName": "VCC",
+                "width": 10,
+                "startX": a,
+                "startY": 0,
+                "endX": b,
+                "endY": h,
+                "locked": False,
+            }
+
+        src = {key(0): run(0, 100)}
+        dst = {key(1): run(0, 40), key(2): run(100, 40), key(3): run(40, 40, -10)}
+        self.assertEqual(len(branch_delta(src, dst, {"VCC"})[1]), 1)
+        for replacement in [
+            run(0, 39.999),
+            run(0, 41),
+            run(0, 40, 0.0001),
+            dict(run(0, 40), width=9),
+            dict(run(0, 40), layerId=2),
+        ]:
+            with self.assertRaises(Fault):
+                branch_delta(src, {**dst, key(1): replacement}, {"VCC"})
+        with self.assertRaises(Fault):
+            branch_delta(src, dst, {"GND"})
+        with self.assertRaises(Fault):
+            branch_delta(src, {key(1): dst[key(1)], key(2): dst[key(2)]}, {"VCC"})
+        with self.assertRaises(Fault):
+            branch_delta({key(0): dict(src[key(0)], locked=True)}, dst, {"VCC"})

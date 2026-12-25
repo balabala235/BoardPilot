@@ -140,3 +140,87 @@ def verify_mark(before, after, baseline, raw, folder, mark, uid, backup):
     ]:
         raise Fault("新丝印位置或内容与授权不符")
     return saved
+
+
+def branch_delta(before, after, rails):
+    """Prove exact old copper coverage if a supply trace is split at a new junction.
+
+    Only unlocked straight shared-rail traces qualify. Coordinates use decimal
+    input values to reject even sub-grid deviations. All other records stay exact.
+    """
+    from decimal import Decimal
+
+    def point(line, p):
+        return tuple(Decimal(str(line[p + k])) for k in ("X", "Y"))
+
+    def props(line):
+        return {
+            k: v
+            for k, v in line.items()
+            if k not in ("startX", "startY", "endX", "endY")
+        }
+
+    original = dict(before)
+    new = {
+        k: v
+        for k, v in after.items()
+        if k not in before and k[1] == "PCB" and k[3] == "LINE" and v
+    }
+    used = set()
+    splits = []
+    for k, old in before.items():
+        if (
+            k[1] != "PCB"
+            or k[3] != "LINE"
+            or not old
+            or old.get("locked") is not False
+            or old.get("netName") not in rails
+            or after.get(k) is not None
+        ):
+            continue
+        x, y = point(old, "start")
+        u, v = point(old, "end")
+        dx, dy = u - x, v - y
+        if dx == dy == 0:
+            continue
+
+        def distance(p):
+            i, j = p
+            return (i - x) * dx + (j - y) * dy
+
+        def on(p):
+            i, j = p
+            return (i - x) * dy == (j - y) * dx and 0 <= distance(
+                p
+            ) <= dx * dx + dy * dy
+
+        pieces = []
+        taps = set()
+        for key, item in new.items():
+            if (
+                key[:3] != k[:3]
+                or key in used
+                or item["netName"] != old["netName"]
+                or item["layerId"] != old["layerId"]
+            ):
+                continue
+            a, b = point(item, "start"), point(item, "end")
+            if on(a) and on(b) and a != b and props(item) == props(old):
+                lo, hi = sorted([a, b], key=distance)
+                pieces.append((distance(lo), lo, hi, key))
+            elif on(a) != on(b):
+                taps.add(a if on(a) else b)
+        cursor = (x, y)
+        for i, (_, a, b, key) in enumerate(sorted(pieces)):
+            if a != cursor or (i and a not in taps):
+                raise Fault("既有铜线存在间隙、重复或非接入点拆分")
+            cursor = b
+        if len(pieces) < 2 or cursor != (u, v):
+            raise Fault("原有供电铜线未能证明完整保留")
+        used.update(z[3] for z in pieces)
+        del original[k]
+        splits.append(
+            {"net": old["netName"], "old": k[4], "pieces": [z[3][4] for z in pieces]}
+        )
+    record_delta(original, after)
+    return {k: v for k, v in after.items() if k not in before}, splits

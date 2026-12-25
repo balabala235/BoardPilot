@@ -111,9 +111,25 @@ try {
     } else {
       for (const wire of a.wires) {
         await guard();
+        // An intermediate vertex on a straight run may be off-grid when
+        // adjacent symbols have different origins. Preserve the endpoints.
+        const line = wire.line.slice();
+        for (let i = line.length - 4; i >= 2; i -= 2) {
+          const straight = [0, 1].some((axis) => {
+            const n = i + axis,
+              t = i + 1 - axis;
+            return (
+              line[n - 2] === line[n] &&
+              line[n] === line[n + 2] &&
+              (line[t] - line[t - 2]) * (line[t + 2] - line[t]) >= 0
+            );
+          });
+          if (straight) line.splice(i, 2);
+        }
         const result = await eda.sch_SourcePrimitiveWire.add({
           ...ctx,
           ...wire,
+          line,
         });
         if (!result.ok) throw Error("WIRE " + result.error?.code);
       }

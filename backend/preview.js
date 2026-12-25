@@ -19,12 +19,13 @@ const focus = await eda.dmt_SelectControl.getCurrentDocumentInfo();
 if (focus?.uuid !== target || focus.parentProjectUuid !== project) throw Error("STALE");
 if ((await eda.dmt_Project.getCurrentProjectInfo())?.uuid !== project)
   throw Error("STALE");
-if (view === "3d") {
+if (view === "3d" || view === "assembly") {
   tab = await ctl.openPcb3DPreview(tab);
-  if (!tab || !(await ctl.waitForDocumentReady(tab, 15000))) throw Error("3D");
-  return { project, doc, target, opened: true };
-}
-if (part) {
+  if (!tab || !(await ctl.waitForDocumentReady(tab, 25000))) throw Error("3D");
+  if (view === "3d") return { project, doc, target, opened: true };
+  await ctl.activateDocument(tab);
+  await new Promise(resolve => setTimeout(resolve,3000));
+} else if (part) {
   const selection = sch ? eda.sch_SelectControl : eda.pcb_SelectControl;
   if (!(await selection.doSelectPrimitives(part))) throw Error("SELECT");
   await ctl.zoomToSelectedPrimitives();

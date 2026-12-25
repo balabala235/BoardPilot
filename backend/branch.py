@@ -107,11 +107,17 @@ def electrical(p, parts):
         }
         if not all(result["limits"].values()):
             result["status"] = "FAIL"
-        result["power_margin"] = round(
-            quantity(args["rated"], "W") * 1000 / result["peak_each_mW"], 2
-        )
-        if result["power_margin"] < 2:
+        margin = quantity(args["rated"], "W") * 1000 / result["peak_each_mW"]
+        result["power_margin"] = round(margin, 2)
+        if margin < 2:
             result["status"] = "FAIL"
+        if "功率:" in led["description"] and "功率:-" not in led["description"]:
+            limit = quantity(spec(led, "功率"), "W") * 1000
+            # Worst of Vf*(Vs-Vf)/Rmin including the stationary point.
+            at = min(bounds[-1], max(bounds[0], p.v / 2))
+            peak = 1000 * at * (p.v - at) / result["worst_each_ohm"]
+            if peak > limit:
+                result["status"] = "FAIL"
     return result
 
 
@@ -132,7 +138,7 @@ def check_plan(plan, catalog, existing, text):
             prefix
             + r"(?:[-_]?(0402|0603|0805|1206)|-SMD_L(?:1\.6-W0\.8|2\.0-W1\.2|3\.2-W1\.6))",
             catalog[code]["footprint"],
-            re.I,
+            re.IGNORECASE,
         ):
             raise Fault("暂仅支持常规贴片封装：" + catalog[code]["footprint"])
     if existing and p.port != existing["port"]:
@@ -148,7 +154,7 @@ def check_plan(plan, catalog, existing, text):
     if not re.search(
         "排针|排母|插针|HDR|HEADER|连接器",
         port["footprint"] + port["description"],
-        re.I,
+        re.IGNORECASE,
     ):
         raise Fault("供电连接器封装未支持")
     if not 2 <= p.row <= p.height - 2:
@@ -158,10 +164,13 @@ def check_plan(plan, catalog, existing, text):
             if getattr(p, field) != existing[field]:
                 raise Fault("不能更改既有 " + field)
     for key, unit in [("v", "V"), ("ma", "mA")]:
-        vals = {float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*" + unit, text, re.I)}
+        vals = {
+            float(x)
+            for x in re.findall(r"(\d+(?:\.\d+)?)\s*" + unit, text, re.IGNORECASE)
+        }
         if len(vals) == 1 and getattr(p, key) not in vals:
             raise Fault("计划未遵守用户指定的 " + unit)
-    colors = set(re.findall(r"([红绿蓝黄白橙紫])色?\s*LED", text, re.I))
+    colors = set(re.findall(r"([红绿蓝黄白橙紫])色?\s*LED", text, re.IGNORECASE))
     if existing:
         colors.discard(existing["color"])
     if colors and p.color not in colors:
@@ -202,7 +211,7 @@ def lookup(ed, queries, parts):
             ):
                 continue
             if "阻值:" in d["description"] and not re.search(
-                r"R[-_]?(0402|0603|0805|1206)", d["footprint"], re.I
+                r"R[-_]?(0402|0603|0805|1206)", d["footprint"], re.IGNORECASE
             ):
                 continue
             if "发光颜色:" in d["description"]:
@@ -279,9 +288,7 @@ def design(job, feedback=None):
                             for d in parts.values()
                             if d.get("code")
                             in (
-                                set(
-                                    existing.get(k) for k in ("port", "led", "resistor")
-                                )
+                                {existing.get(k) for k in ("port", "led", "resistor")}
                                 if existing
                                 else set()
                             )

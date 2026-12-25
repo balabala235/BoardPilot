@@ -1,11 +1,19 @@
 """Compile a checked branch into supported official actions and independently inspect its output."""
 
 import base64
+import itertools
 import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-from .acceptance import canonical, frozen, protected, record_delta, records
+from .acceptance import (
+    branch_delta,
+    canonical,
+    frozen,
+    project_index,
+    protected,
+    records,
+)
 from .branch import check_plan
 from .changes import manifest
 from .cli import Fault
@@ -61,7 +69,7 @@ def wiring(plan, components, index):
             raise Fault("非标准双引脚，停止")
         if ref.startswith("D"):
             names = {p["pinName"].upper(): p for p in pins}
-            if set(names)=={"+","-"}:
+            if set(names) == {"+", "-"}:
                 return names["+"], names["-"]
             if not {"A", "K"} <= names.keys():
                 raise Fault("LED 正负极定义未确认")
@@ -100,13 +108,8 @@ def wiring(plan, components, index):
 
     mid = (b["x"] + c["x"]) / 2
     cut = vin["x"] - 65
-    # Disjoint taps on the same supply pins; no splitting an old wire.
-    if index == 1:
-        start = [xy(vin), (cut, vin["y"]), (cut, a["y"])]
-        end = [(cut, -570), (cut, gnd["y"]), xy(gnd)]
-    else:
-        start = [xy(vin), (vin["x"] - 30, vin["y"]), (vin["x"] - 30, a["y"])]
-        end = [(gnd["x"] - 30, -510), (gnd["x"] - 30, gnd["y"]), xy(gnd)]
+    start = [xy(vin), (cut, vin["y"]), (cut, a["y"])]
+    end = [(cut, -570), (cut, gnd["y"]), xy(gnd)]
     wires = [
         wire("VCC", start + [xy(a)]),
         wire(intermediate, [xy(b), (mid, b["y"]), (mid, c["y"]), xy(c)]),
@@ -115,7 +118,7 @@ def wiring(plan, components, index):
     if index > 1:
         outer = sorted([*pair("R1"), *pair("D1")], key=lambda p: p["x"])
         for n, src, dst in [(0, outer[0], a), (2, outer[-1], d)]:
-            halfway = (src["y"] + dst["y"]) / 2
+            halfway = 5 * round((src["y"] + dst["y"]) / 10)
             wires[n] = wire(
                 wires[n]["net"],
                 [xy(src), (src["x"], halfway), (dst["x"], halfway), xy(dst)],
@@ -231,7 +234,7 @@ def rectangle(path):
         raise Fault("非闭合矩形")
     v = path[:2] + path[3:]
     pts = list(zip(v[::2], v[1::2]))
-    return sorted(tuple(sorted([a, b])) for a, b in zip(pts, pts[1:]))
+    return sorted(tuple(sorted([a, b])) for a, b in itertools.pairwise(pts))
 
 
 def verify(job, raw, ends, bom, layout, outline, marks, route):
@@ -309,9 +312,25 @@ def verify(job, raw, ends, bom, layout, outline, marks, route):
                 raise Fault("新增网络规则不符")
             new_rules.pop(net)
         delta = protected(t.baseline, replace(sample, rules=canonical(rules)))
+        targets = list(
+            zip(
+                ("schematics", "sheets", "pcbs"),
+                raw["identity"]["documents"],
+                strict=True,
+            )
+        )
+        if (
+            set(dict(t.baseline.files)) != set(dict(sample.files))
+            or not all(
+                f.endswith((".eprj3", ".esch2", ".epcb2")) for f in delta["files"]
+            )
+            or project_index(t.backup, targets) != project_index(t.path.parent, targets)
+        ):
+            raise Fault("工程索引或非目标文件发生变化")
         if len(delta["added"]) != 8:
             raise Fault("增量端点差分不符")
-        additions = record_delta(t.objects, design)
+        additions, splits = branch_delta(t.objects, design, {"VCC", "GND"})
+        job.state["splits"] = splits
         permitted = {
             "PCB": {"COMPONENT", "LINE", "PAD_NET", "NET", "ATTR", "VIA"},
             "SCH_PAGE": {"COMPONENT", "WIRE", "LINE", "ATTR", "JUNCTION"},
@@ -319,6 +338,13 @@ def verify(job, raw, ends, bom, layout, outline, marks, route):
         for k, v in additions.items():
             if k[1] in permitted and k[3] not in permitted[k[1]]:
                 raise Fault("非授权新增图元 " + k[3])
+            if (
+                k[1] == "PCB"
+                and k[3] in ("LINE", "VIA")
+                and v
+                and v["netName"] not in {"VCC", "GND", "MID2"}
+            ):
+                raise Fault("非授权网络新增铜线")
     job.state.update(
         traces=len(lines),
         schIssues=raw["checks"][0]["issues"],
@@ -351,8 +377,12 @@ def preview(job, ed, raw):
         except Exception:
             job.report("未取得 " + kind + " 画布，请在专业版查看")
     try:
-        q.view = "3d"
-        job.state["threeD"] = t.cli.preview(ed.sid, p, q).get("opened", False)
+        q.view = "assembly"
+        data = t.cli.preview(ed.sid, p, q)
+        with (t.folder / "assembly.png").open("xb") as f:
+            f.write(base64.b64decode(data["png"].split(",")[1], validate=True))
+        job.state["threeD"] = True
+        job.state.setdefault("previews", []).append("assembly")
     except Exception:
         job.report("三维视图未确认")
 
@@ -517,7 +547,7 @@ def audit_closed(folder):
     }:
         raise Fault("交付身份不符")
     layout, outline = board(p, 1)
-    ends, wires = wiring(p, state["pins"], 1)
+    ends, _wires = wiring(p, state["pins"], 1)
     bom = {"J1": p["port"], "D1": p["led"], "R1": p["resistor"]}
     marks = validate_placement(job, layout, load("result-layout")["pins"], 1, ends)
     params = (ends, bom, layout, outline, marks, load("routing"))

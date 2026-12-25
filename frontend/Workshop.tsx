@@ -44,7 +44,15 @@ type Job = Item & {
   digest?: string;
   question?: string;
   reason?: string;
-  failure?: unknown;
+  failure?: {
+    reason: string;
+    facts: {
+      pads?: { ref: string; n: string; x: number; y: number }[];
+      unit?: string;
+    };
+  };
+  splits?: { net: string; pieces: string[] }[];
+  candidates?: Part[];
   prior?: string;
   correction?: string;
   path?: string;
@@ -160,7 +168,7 @@ export function Workshop({ visible }: { visible: boolean }) {
       } else if (verb === "approve") {
         if (
           !confirm(
-            "只授权本次方案写入独立副本。原工程和旧走线保持锁定。是否执行并保存重开？",
+            "只授权本次方案写入独立副本。既有铜线必须保持原几何。未锁定的供电线仅允许在接入点分段。是否执行并保存重开？",
           )
         )
           return;
@@ -268,6 +276,7 @@ export function Workshop({ visible }: { visible: boolean }) {
                     {[
                       ["pcb", "PCB"],
                       ["sch", "原理图"],
+                      ...(job.previews?.includes("assembly")?[["assembly","三维装配"]]:[]),
                     ].map(([k, v]) => (
                       <button
                         key={k}
@@ -335,13 +344,18 @@ export function Workshop({ visible }: { visible: boolean }) {
                 <>
                   <h3>设计选择</h3>
                   <p>{p.summary}</p>
-                  <p>{p.comparison}</p>
+                  <details>
+                    <summary>模型的候选比较与假设</summary>
+                    <p>{p.comparison}</p>
+                    <p>以上是模型提案。实际电流、端点和图元以程序复核为准。</p>
+                  </details>
                   <p className="attention">{p.risks}</p>
                   {c && (
                     <p>
-                      计算电流 {c.current_mA.toFixed(3)} mA ·{" "}
+                      程序复算 · 当前支路 {c.current_mA.toFixed(3)} mA ·{" "}
                       {c.range_mA.map((x) => x.toFixed(3)).join(" – ")} mA ·
-                      电阻峰值 {c.peak_each_mW.toFixed(2)} mW
+                      电阻峰值 {c.peak_each_mW.toFixed(2)} mW · 额定功率为峰值的{" "}
+                      {c.power_margin} 倍
                     </p>
                   )}
                   <h3>器件清单</h3>
@@ -378,6 +392,22 @@ export function Workshop({ visible }: { visible: boolean }) {
                   <p>
                     来源为嘉立创器件库。实时库存、价格、数据手册与装配空间需复核。
                   </p>
+                  {!!job.candidates?.length && (
+                    <details>
+                      <summary>本次检索到的候选料号</summary>
+                      {job.candidates.map((x) => (
+                        <p key={x.code}>
+                          {x.code} · {x.model} · {x.footprint}
+                        </p>
+                      ))}
+                    </details>
+                  )}
+                  {job.splits?.map((x) => (
+                    <p key={x.net} className="attention">
+                      {x.net} 原供电线在新支路接点分为 {x.pieces.length}{" "}
+                      段。图元编号已变，原铜线位置、层、宽度和覆盖范围已核对。
+                    </p>
+                  ))}
                   {job.ends && (
                     <details>
                       <summary>实际端点差分</summary>
@@ -450,6 +480,11 @@ export function Workshop({ visible }: { visible: boolean }) {
                 新副本复核原提案
               </button>
             )}
+            {job.failure?.facts.pads?.map((p) => (
+              <p className="attention" key={p.ref + p.n}>
+                {p.ref}.{p.n} 实测焊盘 ({p.x}, {p.y}) {job.failure?.facts.unit}
+              </p>
+            ))}
             {job.recovery && (
               <p className="location">已独立恢复 {job.recovery}</p>
             )}

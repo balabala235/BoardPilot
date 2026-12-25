@@ -115,14 +115,14 @@ class CLI:
         )
 
     def preview(self, sid, p, q):
-        if str(UUID(sid)) != sid or q.view not in ("image", "open", "3d", "fit"):
+        if str(UUID(sid)) != sid or q.view not in ("image", "open", "3d", "fit", "assembly"):
             raise Fault("预览参数无效")
         sch = next((d for d in p.schematics if d.id == q.doc), None)
         doc = sch or next((d for d in p.pcbs if d.id == q.doc), None)
         if not doc or p.evidence.revision != q.revision:
             raise Fault("STALE：快照或文档不符")
         if sch and (
-            q.view == "3d" or q.net or q.page not in {c.page for c in sch.parts}
+            q.view in ("3d","assembly") or q.net or q.page not in {c.page for c in sch.parts}
         ):
             raise Fault("图页或视图不支持")
         parts = [c for c in doc.parts if not sch or c.page == q.page]
@@ -166,7 +166,7 @@ class CLI:
             or result.get("target") != (q.page if sch else doc.id)
         ):
             raise Fault("STALE：预览身份不符")
-        if q.view in ("image", "fit") and not result.get("png", "").startswith(
+        if q.view in ("image", "fit", "assembly") and not result.get("png", "").startswith(
             "data:image/png;base64,iVBOR"
         ):
             raise Fault("未获得 PNG")
