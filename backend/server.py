@@ -241,6 +241,20 @@ def tasks(action: str, request: Request, v: dict):
         return {"error": "请求未完成，请检查字段、工程和服务版本"}
 
 
+@app.post("/api/execution/{action}")
+def execution(action: str, request: Request, v: dict):
+    from .providers import nonce
+    from .workshop import dispatch
+    if request.headers.get("x-session") != nonce:
+        return {"error": "请刷新页面"}
+    try:
+        return dispatch(action, v)
+    except Fault as exc:
+        return {"error": str(exc)}
+    except Exception:
+        return {"error": "工程请求无效或目录不可用"}
+
+
 dist = ROOT / "frontend/dist"
 if dist.is_dir():
     app.mount("/", StaticFiles(directory=dist, html=True))

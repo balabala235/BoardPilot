@@ -87,3 +87,62 @@ class Protection(unittest.TestCase):
                 )
             finally:
                 db.close()
+
+
+class Acceptance(unittest.TestCase):
+    def test_vf_extremes(self):
+        from backend.branch import Calc, electrical
+
+        args = Calc(tool="calculate", v=4, ma=6, led="example", resistor="series")
+        parts = {
+            "example": {"description": "正向压降(Vf):1.8V~2.3V;正向电流:10mA;"},
+            "series": {"description": "阻值:330Ω;精度:±5%;功率:125mW;"},
+        }
+        result = electrical(args, parts)
+        self.assertAlmostEqual(result["range_mA"][0], 1700 / 346.5)
+        self.assertAlmostEqual(result["range_mA"][1], 2200 / 313.5)
+        self.assertAlmostEqual(result["peak_each_mW"], 1000 * 2.2**2 / 313.5)
+        self.assertEqual(result["status"], "FAIL")
+
+    def test_closed_edges(self):
+        from backend.fabrication import rectangle
+
+        a = rectangle([0, 0, "L", 100, 0, 100, 20, 0, 20, 0, 0])
+        self.assertEqual(a, rectangle([0, 0, "L", 0, 20, 100, 20, 100, 0, 0, 0]))
+        self.assertNotEqual(a, rectangle([0, 0, "L", 100, 20, 0, 20, 100, 0, 0, 0]))
+        with self.assertRaises(Fault):
+            rectangle([0, 0, "L", 100, 0, 100, 20, 0, 20, 1, 0])
+
+    def test_same_net_broken_copper(self):
+        from backend.fabrication import copper
+
+        def segment(x, y, u, v):
+            return {
+                "startX": x,
+                "startY": y,
+                "endX": u,
+                "endY": v,
+                "width": 6,
+                "netName": "VIN",
+                "layerId": 1,
+            }
+
+        pads = [
+            {"x": x, "y": y, "ref": "TP", "n": i, "net": "VIN"}
+            for i, (x, y) in enumerate([(0, 0), (100, 0), (50, -100)])
+        ]
+        copper([segment(0, 0, 100, 0), segment(50, -100, 50, 0)], pads)
+        with self.assertRaises(Fault):
+            copper([segment(0, 0, 100, 0), segment(50, -100, 50, -20)], pads)
+        with self.assertRaises(Fault):
+            copper([segment(0, 0, 100, 0)], pads)
+
+    def test_immutable_operations(self):
+        from pydantic import ValidationError
+
+        from backend.branch import Search
+
+        with self.assertRaises(ValidationError):
+            Search.model_validate(
+                {"tool": "search", "queries": ["LED"], "script": "anything"}
+            )

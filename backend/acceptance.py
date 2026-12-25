@@ -2,11 +2,12 @@
 
 import json
 from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 
 from .changes import Snapshot, check_violations, difference, manifest
 from .cli import Fault
-from .facts import build
+from .facts import build, parse
 
 
 def canonical(x):
@@ -67,6 +68,12 @@ def frozen(raw, folder):
         or pcb["issues"] != []
     ):
         raise Fault("PCB 检查未通过或检查明细不完整")
+    # Protel2 reorders attributes on reopening. Compare keyed values and preserve
+    # multiplicity, while keeping the independent file digest and all endpoints.
+    text = raw["pages"][0]["netlist"]
+    attrs, _ = parse(text)
+    stable = [p.model_dump(exclude={"evidence"}), attrs, Counter(text.splitlines())]
+    p.evidence.revision = sha256(canonical(stable).encode()).hexdigest()
     sample = Snapshot.capture(
         p,
         folder,
