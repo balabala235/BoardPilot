@@ -1,8 +1,8 @@
 import json
 import os
 import secrets
-import socket
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -82,8 +82,14 @@ def instance_status():
 
 def run(action, q, record):
     if action == "status":
+        from .working_copy import background
+
         return dict(
-            **cli.doctor(), sessions=cli.sessions(), model=settings(), app=VERSION
+            **cli.doctor(),
+            sessions=cli.sessions(),
+            model=settings(),
+            app=VERSION,
+            imported=background.current,
         )
     if action == "select":
         cache.clear()
@@ -300,7 +306,13 @@ def serve():
         tmp.replace(runtime / "instance.json")
         if not os.environ.get("BOARDPILOT_NO_BROWSER"):
             threading.Timer(1, webbrowser.open, args=(url,)).start()
-        uvicorn.Server(uvicorn.Config(app, access_log=False)).run(sockets=[sock])
+        try:
+            uvicorn.Server(uvicorn.Config(app, access_log=False)).run(sockets=[sock])
+        finally:
+            from .working_copy import background
+
+            if background.current:
+                background.close(background.current["session"])
 
 
 if __name__ == "__main__":

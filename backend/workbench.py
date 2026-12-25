@@ -1,8 +1,12 @@
 """One task API. The only writer remains the scoped native transaction runner."""
 
-from . import agent, workshop
+from threading import Lock
+
+from . import agent, working_copy, workshop
 from .cli import Fault
 from .delivery import snapshot
+
+_choosing = Lock()
 
 
 def native_state(row):
@@ -79,6 +83,33 @@ def link(request, cache, lock, cli):
 
 def dispatch(action, request, cache, lock, cli):
     v = dict(request)
+    if action == "disconnect":
+        if v.get("kind") != "native" or not v.get("id"):
+            raise Fault("未指定后台副本")
+        with _choosing:
+            working_copy.background.close(v["id"])
+        return {"ok": True}
+    if action == "import":
+        if (
+            set(v) != {"kind", "confirm"}
+            or v["kind"] != "native"
+            or v["confirm"] is not True
+        ):
+            raise Fault("请选择本机文件并同意打开副本")
+        root = workshop.workspace()
+        if not root:
+            raise Fault("请先配置本机隔离工程目录")
+        if not _choosing.acquire(blocking=False):
+            raise Fault("请先完成当前文件选择")
+        try:
+            file = working_copy.choose_project()
+            if file is None:
+                return {"cancelled": True}
+            if workshop.workspace() != root:
+                raise Fault("隔离目录已改变，请重新选择")
+            return working_copy.background.open(working_copy.import_project(root, file))
+        finally:
+            _choosing.release()
     kind = v.get("kind", "analysis")
     if action not in ("history", "start") and not v.get("id"):
         raise Fault("请选择要操作的任务")

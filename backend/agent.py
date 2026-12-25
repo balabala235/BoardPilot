@@ -1,23 +1,26 @@
 """本地任务，受限结构化工具协议，无工程写权限。"""
 
-import json, threading, time
+import json
+import threading
+import time
 from uuid import uuid4
-from .cli import now, Fault
-from .runtime import DATA
-from .providers import registry, call
+
 from .access import Catalog, Grant, authorized_model
-from .facts import build
+from .cli import Fault, now
 from .context import (
-    pack,
-    estimate,
-    prepare,
-    record,
     batch,
     budget_state,
+    estimate,
     incomplete,
+    pack,
     predict,
+    prepare,
+    record,
 )
-from .design import Step, verify, TOOLS, audit, locks_for
+from .design import TOOLS, Step, audit, locks_for, verify
+from .facts import build
+from .providers import call, registry
+from .runtime import DATA
 
 directory = DATA / "tasks"
 directory.mkdir(parents=True, exist_ok=True)
@@ -168,6 +171,8 @@ def run(t, p, context, cfg, key, cancel):
         initial = prepare(p, t, rows)
         if archived:
             initial["origin"] = "交付时的工程快照及检查记录，不代表当前编辑器状态"
+            if context[0].get("delivery_info"):
+                initial["交付支路"] = context[0]["delivery_info"]
         t["evidence"]["E0"] = record(t, "工程快照与检查", "", initial)
         event(t, "基础证据 E0 · " + initial.get("level", "资料检查"))
         guard()
@@ -182,7 +187,7 @@ def run(t, p, context, cfg, key, cancel):
         grant.preflight(context[2], guard)
 
         def external(op):
-            from .electrical import catalog, calculate
+            from .electrical import calculate, catalog
 
             if op.action == "calculate":
                 return calculate(op.params)
@@ -243,7 +248,9 @@ def run(t, p, context, cfg, key, cancel):
                 else "工程查询"
             )
 
-            def begin_request(label):
+            metrics = {}
+
+            def begin_request(label, projected=projected):
                 guard()
                 if archived:
                     probe(p, context)
@@ -269,7 +276,15 @@ def run(t, p, context, cfg, key, cancel):
                 )
                 event(t, label + " · 请求模型 " + str(t["calls"]))
 
-            def account(outcome, tokens=None, estimated=None):
+            def account(
+                outcome,
+                tokens=None,
+                estimated=None,
+                *,
+                projected=projected,
+                metrics=metrics,
+                state=state,
+            ):
                 nonlocal budget
                 item = t["usage"][-1]
                 spent = tokens or projected
@@ -285,7 +300,7 @@ def run(t, p, context, cfg, key, cancel):
                     remaining=budget, spent=t["budget"] - budget, exceeded=budget < 0
                 )
 
-            def retry():
+            def retry(*, projected=projected, state=state, final=final):
                 guard()
                 if (
                     t["calls"] + 1 >= t["limit"]
@@ -300,7 +315,6 @@ def run(t, p, context, cfg, key, cancel):
                 with mutex:
                     previews[t["id"]] = text
 
-            metrics = {}
             begin_request(stage)
             with mutex:
                 waiting[t["id"]] = (time.monotonic(), metrics)
@@ -338,7 +352,7 @@ def run(t, p, context, cfg, key, cancel):
                     raise ValueError()
             except ValueError:
                 if bad:
-                    raise Fault("格式或工具连续无效，已停止")
+                    raise Fault("格式或工具连续无效，已停止") from None
                 bad += 1
                 messages.append(
                     dict(role="user", content="格式或工具无效，请按给定结构重试一次")
@@ -491,7 +505,7 @@ def run(t, p, context, cfg, key, cancel):
                 proof[eid] = {
                     "matches": [
                         row
-                        for op, child in zip(step.requests, children)
+                        for op, child in zip(step.requests, children, strict=True)
                         if op.action not in ("firmware", "module")
                         for row in child.get("matches", [])
                     ]
@@ -645,9 +659,11 @@ def dispatch(action, v, cache, lock, cli, *, parent=None):
                 raise Fault("新建不能绑定旧工程")
             from .delivery import snapshot
 
-            p, rows = snapshot(source)
+            details = {}
+            p, rows = snapshot(source, details=details)
             cache = dict(
                 archive=True,
+                delivery_info=details,
                 sid=source,
                 token=p.evidence.revision,
                 project=p,

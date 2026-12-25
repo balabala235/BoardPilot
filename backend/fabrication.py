@@ -14,12 +14,12 @@ from .acceptance import (
     protected,
     records,
 )
-from .branch import check_plan
+from .branch import board_load, check_plan
 from .changes import manifest
 from .cli import Fault
 from .facts import build, parse
 from .native import session
-from .requirements import check_readback, parse_requirements
+from .requirements import check_readback, parse_requirements, requirements_for
 
 
 def inspect_base(job):
@@ -234,7 +234,7 @@ def rectangle(path):
     if len(path) != 11 or path[2] != "L" or path[:2] != path[-2:]:
         raise Fault("非闭合矩形")
     v = path[:2] + path[3:]
-    pts = list(zip(v[::2], v[1::2]))
+    pts = list(zip(v[::2], v[1::2], strict=True))
     return sorted(tuple(sorted([a, b])) for a, b in itertools.pairwise(pts))
 
 
@@ -394,11 +394,15 @@ def execute(job):
     t = job.tx
     op = t.scope["operation"]
     p, parts = op["plan"], op["parts"]
-    rules = parse_requirements(job.text, job.existing and job.existing["color"])
+    rules = requirements_for(job.text, job.existing)
     if rules != op["requirements"] or rules != job.state["requirements"]:
         raise Fault("用户约束与授权记录不符")
     if check_plan(p, parts, job.existing, job.text) != op["calculation"]:
         raise Fault("电气检查结果已变")
+    if t.source and board_load(op["calculation"], job.original, rules) != op.get(
+        "board_load"
+    ):
+        raise Fault("原支路或合计供电计算已变化")
     index = 2 if t.source else 1
     refs = ["D1", "J1", "R1"] if t.source else []
     job.report("验证最新文档、操作范围与电气计算")

@@ -9,7 +9,7 @@ from .meter import safe_path, workspace
 from .workshop import product
 
 
-def snapshot(key):
+def snapshot(key, *, details=None):
     root = workspace()
     if not root:
         raise Fault("未启用本机工程目录")
@@ -49,4 +49,25 @@ def snapshot(key):
     project = build(raw)
     project.evidence.source = "交付时保存与重开记录"
     project.evidence.freshness = "DELIVERY_SNAPSHOT"
+    if details is not None:
+        op = scope["scope"]["operation"]
+        if op["plan"] != job["plan"] or op["calculation"] != job["calculation"]:
+            raise Fault("交付提案或计算记录不一致，请核对归档")
+        # Allow only the quantities needed to explain the selected circuit.
+        # No free-form prompt, full job logs, vendor replies, file path or grant.
+        plan, calc = op["plan"], op["calculation"]
+        details.update(
+            current_branch=2 if job["source"] else 1,
+            nominal={
+                k: plan[k]
+                for k in ("v", "ma", "width", "height", "row")
+                if type(plan.get(k)) in (int, float)
+            },
+            calculation={
+                k: calc[k]
+                for k in ("current_mA", "peak_each_mW", "power_margin", "total_ohm")
+                if type(calc.get(k)) in (int, float)
+            },
+            condition="仅为交付时的支路工程计算，尺寸为标称 mm，电流为 mA，未实测",
+        )
     return project, raw["checks"]

@@ -75,6 +75,7 @@ class Catalog(ExitStack):
         self.cli, self.grant, self.guard, self.report = cli, grant, guard, report
         self.editor = None
         self.returned = set()
+        self.results = {}
 
     @property
     def automatic(self):
@@ -108,7 +109,11 @@ class Catalog(ExitStack):
         return results
 
     def search(self, terms):
-        groups = self._invoke("queries", terms)
+        if not terms or len(terms) > 10 or not all(map(public_term, terms)):
+            raise Fault("仅支持简短公开器件检索词")
+        self.guard()
+        missing = [q for q in dict.fromkeys(terms) if q not in self.results]
+        groups = self._invoke("queries", missing) if missing else []
         for group in groups:
             if not isinstance(group, list) or not all(
                 isinstance(row, dict) for row in group
@@ -119,7 +124,11 @@ class Catalog(ExitStack):
                 for row in group
                 if re.fullmatch(r"C\d{2,10}", row.get("code") or "")
             )
-        return groups
+        # Only reuse exact, positive matches during this grant. Never cache the
+        # independent catalog verification or answers from a previous turn.
+        fresh = dict(zip(missing, groups, strict=True))
+        self.results.update({q: g for q, g in fresh.items() if g})
+        return [self.results.get(q, []) for q in terms]
 
     def verify(self, codes):
         if not all(re.fullmatch(r"C\d{2,10}", code) for code in codes):

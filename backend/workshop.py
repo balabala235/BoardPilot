@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from .acceptance import canonical
 from .access import Catalog, Grant, authorized_model
-from .branch import design
+from .branch import board_load, design
 from .changes import manifest
 from .cli import Fault, now
 from .design import locks_for
@@ -17,7 +17,8 @@ from .execution import Transaction
 from .meter import policy, safe_path, workspace
 from .native import project_file, session
 from .providers import registry
-from .requirements import parse_requirements
+from .requirements import requirements_for
+from .working_copy import editable, open_visible
 
 lock = threading.RLock()
 jobs = {}
@@ -47,6 +48,60 @@ def product(root, key):
     if canonical(manifest(source)) != canonical(old["files"]):
         raise Fault("工程已被外部更改，请重新审查")
     return source, old
+
+
+def planning_usage(root, state):
+    """Only explicit native correction/retry links, never unrelated task totals."""
+    row = state
+    seen = set()
+    calls = 0
+    while True:
+        if (
+            row["id"] in seen
+            or row.get("source") != state.get("source")
+            or type(row.get("calls")) is not int
+            or row["calls"] < 0
+        ):
+            return None
+        seen.add(row["id"])
+        calls += row["calls"]
+        if not row.get("prior"):
+            return {"attempts": len(seen), "calls": calls}
+        if len(seen) >= 100:
+            return None
+        try:
+            row = persisted(root, row["prior"])
+        except (Fault, OSError, ValueError, TypeError, KeyError):
+            return None
+
+
+def review_delivery(root, state):
+    """Enrich the response, never the recorded approval or an old delivery."""
+    try:
+        product(root, state["id"])
+    except (Fault, OSError, ValueError, TypeError, KeyError) as exc:
+        state["archive_warning"] = (
+            str(exc) if isinstance(exc, Fault) else "交付原件无法核对"
+        )
+        return
+    if not state.get("source") or "board_load" in state:
+        return
+    from .branch import check_plan
+
+    try:
+        _, old = product(root, state["source"])
+        if old["bom"] != state["oldBom"] or old["ends"] != state["oldEnds"]:
+            raise Fault("原板记录不匹配")
+        rules = requirements_for(state["request"], old["plan"])
+        current = check_plan(
+            state["plan"], state["parts"], old["plan"], state["request"]
+        )
+        if current != state["calculation"]:
+            raise Fault("归档计算条件不同")
+        state["board_load"] = board_load(current, old, rules)
+        state["recalculated"] = True
+    except (Fault, OSError, TypeError, ValueError, KeyError):
+        state["load_warning"] = "无法复核原板或合计电流，保留历史支路结果。"
 
 
 class Job:
@@ -95,7 +150,9 @@ class Job:
             origin, old = product(root, source)
             if old["source"]:
                 raise Fault("当前版本只支持从单支路板增补一条支路")
+            self.original = old
             self.existing = {
+                "supply_pct": (old.get("requirements") or {}).get("supply_pct"),
                 **{
                     k: old["plan"][k]
                     for k in (
@@ -163,7 +220,7 @@ class Job:
 
     def plan(self):
         t = self.tx
-        rules = parse_requirements(self.text, self.existing and self.existing["color"])
+        rules = requirements_for(self.text, self.existing)
         self.state["requirements"] = rules
         if self.source and not hasattr(t, "baseline"):
             self.report("只读提取原理图和 PCB，锁定原有图元")
@@ -198,6 +255,10 @@ class Job:
         if not selected:
             self.state.update(status="待补充", question=self.question)
             return
+        if self.source:
+            selected["board_load"] = board_load(
+                selected["calculation"], self.original, rules
+            )
         self.state.update(**selected)
         if self.source:
             self.state["parts"] = {**self.parts, **selected["parts"]}
@@ -374,20 +435,9 @@ def dispatch(action, v, *, parent=None):
         if j and j.root != root:
             raise Fault("隔离目录已切换，请重新规划")
         if action in ("image", "open"):
-            source, _ = product(root, key)
+            source, old = product(root, key)
             if action == "open":
-                from .cli import CLI
-
-                opened = CLI()._call(
-                    "open", "--path", project_file(source).as_posix(), "--no-headless"
-                )
-                if (
-                    not opened
-                    or opened.get("headless") is not False
-                    or not opened.get("sessionId")
-                ):
-                    raise Fault("未能确认可见工程窗口，请在专业版核对打开状态")
-                return {"ok": True}
+                return open_visible(editable(root, key, source, old["files"]))
             from base64 import b64encode
 
             if v.get("view") not in ("pcb", "sch", "assembly"):
@@ -410,6 +460,9 @@ def dispatch(action, v, *, parent=None):
                 state["status"] = "会话中止，需重新规划"
                 state.pop("digest", None)
             state["resumable"] = j is not None
+            state["planning_usage"] = planning_usage(root, state)
+            if state["status"] == "交付":
+                review_delivery(root, state)
             return state
         if action in ("start", "retry", "answer", "correct"):
             grant = Grant.read(v, required=True)

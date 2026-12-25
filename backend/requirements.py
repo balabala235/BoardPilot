@@ -170,6 +170,21 @@ def parse_requirements(text, original_color=None):
     return result
 
 
+def requirements_for(text, existing):
+    rules = parse_requirements(text, existing and existing["color"])
+    if existing and (
+        rules["v"] not in (None, existing["v"])
+        or existing["v"] in rules["exclude_v"]
+        or rules["positive"] not in (None, existing["positive"])
+    ):
+        raise Fault("电压或正极脚号与原板供电冲突，请先核对原工程")
+    if existing and (existing.get("supply_pct") or 0) > (rules["supply_pct"] or 0):
+        # A revision cannot silently weaken the original input range.
+        rules["supply_pct"] = existing["supply_pct"]
+        rules["v"] = existing["v"]
+    return rules
+
+
 def check_dimensions(rules, width, height, *, measured=False):
     for axis, op, bound in rules["dimensions"]:
         value = width if axis == "宽" else height

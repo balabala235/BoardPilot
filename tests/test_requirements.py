@@ -1,13 +1,18 @@
 """Counterexamples at the native proposal, authorization and readback boundaries."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import patch
 
-from backend.branch import check_plan
+from backend import workshop
+from backend.access import Grant
+from backend.branch import board_load, check_plan
 from backend.cli import Fault
 from backend.fabrication import execute
-from backend.requirements import check_readback, parse_requirements
+from backend.requirements import check_readback, parse_requirements, requirements_for
 
 
 class Requirements(unittest.TestCase):
@@ -99,3 +104,58 @@ class Requirements(unittest.TestCase):
         )
         with self.assertRaisesRegex(Fault, "授权"):
             execute(job)
+
+    def test_prepare_blank_through_signed_offer_then_refuse_changed_requirement(self):
+        text = "红色LED，5V，5mA，J1.1接正极，板宽不超过20mm"
+        selected = {
+            "plan": self.plan,
+            "parts": self.parts,
+            "calculation": self.verify(text),
+        }
+
+        def create(action, **kw):
+            self.assertEqual(action, "blank")
+            folder = Path(kw["folder"]) / kw["name"]
+            folder.mkdir()
+            (folder / "Board.eprj3").write_bytes(b"simulated blank")
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("backend.execution.CLI") as cli,
+            patch.object(workshop, "design", return_value=selected),
+            patch.object(workshop, "session") as launch,
+            patch("backend.fabrication.session") as writer,
+        ):
+            launch.return_value.__enter__.return_value.invoke.side_effect = create
+            cli.return_value.identity.return_value = {
+                "name": "Board",
+                "documents": ["sch", "page"],
+            }
+            job = workshop.Job(Path(root), text, None, grant=Grant("auto"))
+            job.plan()
+            self.assertEqual(job.state["status"], "待授权")
+            self.assertEqual(job.tx.scope["operation"]["requirements"]["positive"], "1")
+            self.assertEqual(job.tx.path.name, "Board.eprj3")
+            job.text = "5V，J1.1接负极"
+            with self.assertRaisesRegex(Fault, "授权"):
+                job.execute(job.state["digest"])
+            self.assertTrue(job.tx.used)
+            with self.assertRaises(Fault):
+                job.execute(job.state["digest"])
+            writer.assert_not_called()
+
+    def test_protected_branch_and_supply_range_are_rechecked(self):
+        existing = {**self.plan, "supply_pct": 2}
+        rules = requirements_for("5V±1%", existing)
+        self.assertEqual(rules["supply_pct"], 2)
+        previous = {"plan": self.plan, "parts": self.parts}
+        calc = check_plan({**self.plan, "row": 9}, self.parts, existing, "5V")
+        result = board_load(calc, previous, rules)
+        self.assertAlmostEqual(result["nominal_mA"], 6000 / 620)
+        self.assertAlmostEqual(result["range_mA"][1], 6200 / (620 * 0.99))
+        with self.assertRaisesRegex(Fault, "原支路"):
+            board_load(calc, previous, {"supply_pct": 20})
+        with self.assertRaisesRegex(Fault, "重合"):
+            check_plan({**self.plan, "row": 6.0001}, self.parts, existing, "5V")
+        with self.assertRaisesRegex(Fault, "原板"):
+            requirements_for("原接口1脚接地", existing)

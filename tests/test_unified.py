@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from test_workbench import fixture
 
-from backend import agent, branch, workbench, workshop
+from backend import agent, branch, workbench, working_copy, workshop
 from backend.access import Catalog, Grant
 from backend.changes import manifest
 from backend.cli import Fault
@@ -88,6 +88,27 @@ class PublicCatalog(unittest.TestCase):
             ):
                 tool.search(["LED"])
             editor.invoke.assert_not_called()
+
+    def test_session_local_positive_cache_still_rechecks_selected_code(self):
+        with patch("backend.access.session") as launch:
+            editor = launch.return_value.__enter__.return_value
+            editor.owned.return_value = {}
+            editor.invoke.side_effect = [
+                [[{"code": "C123"}], []],
+                [[{"code": "C456"}]],
+                [{"code": "C123"}],
+                [{"code": "C123"}],
+            ]
+            with Catalog(None, Grant("auto"), Mock(), Mock()) as tool:
+                tool.search(["LED", "LED", "R1"])
+                hits = tool.search(["R1", "LED"])
+                self.assertEqual([x[0]["code"] for x in hits], ["C456", "C123"])
+                tool.verify(["C123"])
+                tool.verify(["C123"])
+            self.assertEqual(editor.invoke.call_count, 4)
+            self.assertEqual(
+                editor.invoke.call_args_list[1].kwargs, {"queries": ["R1"]}
+            )
 
 
 class UnifiedTasks(unittest.TestCase):
@@ -221,15 +242,80 @@ class UnifiedTasks(unittest.TestCase):
         project.write_bytes(b"independent")
         state = {"id": key, "files": manifest(directory), "status": "交付"}
         (directory.parent.parent / "job.json").write_text(json.dumps(state))
-        with patch("backend.cli.CLI", return_value=self.cli):
-            self.cli._call.return_value = {"headless": False, "sessionId": "visible"}
-            self.request("open", "native", id=key)
+        copy_path = self.root / "edits" / key / "Board" / project.name
+        session = {
+            "headless": False,
+            "sessionId": "visible",
+            "status": "alive",
+            "path": str(copy_path),
+        }
+        with patch.object(working_copy, "CLI", return_value=self.cli):
+            self.cli._call.side_effect = [
+                [],
+                session,
+                [session],
+                [],
+                {**session, "path": str(project)},
+            ]
+            result = self.request("open", "native", id=key)
+            self.assertEqual(Path(result["path"]), copy_path)
+            self.assertEqual(copy_path.read_bytes(), b"independent")
+            copy_path.write_bytes(b"manual edits")
+            self.assertTrue(self.request("open", "native", id=key)["reused"])
+            self.assertEqual(project.read_bytes(), b"independent")
+            self.assertEqual(copy_path.read_bytes(), b"manual edits")
+            with self.assertRaisesRegex(Fault, "窗口"):
+                self.request("open", "native", id=key)
             project.write_bytes(b"modified")
             with self.assertRaisesRegex(Fault, "更改"):
                 self.request("open", "native", id=key)
-        self.cli._call.assert_called_once_with(
-            "open", "--path", project.as_posix(), "--no-headless"
+            state = workshop.dispatch("get", {"id": key})
+            self.assertIn("更改", state["archive_warning"])
+        self.cli._call.assert_called_with(
+            "open", "--path", copy_path.as_posix(), "--no-headless"
         )
+
+    def test_desktop_import_only_after_selection_and_no_mixed_directory(self):
+        source = self.root / "source"
+        (source / "sch").mkdir(parents=True)
+        project = source / "电路.eprj3"
+        project.write_bytes(b"project")
+        (source / "sch" / "example.esch2").write_bytes(b"page")
+        with (
+            patch.object(working_copy, "choose_project", return_value=None) as choose,
+            patch.object(working_copy.background, "open") as show,
+        ):
+            for args in ({}, {"path": str(project), "confirm": True}):
+                with self.assertRaises(Fault):
+                    self.request("import", "native", **args)
+            choose.assert_not_called()
+            self.assertTrue(self.request("import", "native", confirm=True)["cancelled"])
+            choose.return_value = project
+            (source / "other.txt").write_bytes(b"unrelated")
+            with self.assertRaisesRegex(Fault, "其他文件"):
+                self.request("import", "native", confirm=True)
+            show.assert_not_called()
+            (source / "other.txt").unlink()
+            self.request("import", "native", confirm=True)
+            work = show.call_args.args[0]
+            self.assertTrue(work.is_relative_to(self.root / "imports"))
+            self.assertEqual(manifest(work.parent), manifest(source))
+            self.model.assert_not_called()
+            self.general.assert_not_called()
+
+    def test_background_only_closes_its_own_session(self):
+        with (
+            patch.object(working_copy, "session") as session,
+            patch.object(working_copy, "background", working_copy.ImportedWindow()),
+        ):
+            owned = session.return_value.__enter__.return_value
+            owned.sid = "owned"
+            working_copy.background.open(self.root / "copy.eprj3")
+            with self.assertRaises(Fault):
+                self.request("disconnect", "native", id="not-owned")
+            session.return_value.__exit__.assert_not_called()
+            self.request("disconnect", "native", id="owned")
+            session.return_value.__exit__.assert_called_once()
 
     def test_no_implicit_code_lookups_on_limited_native_grant(self):
         self.model.side_effect = [
