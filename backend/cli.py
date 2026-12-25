@@ -78,12 +78,15 @@ class CLI:
 
     def doctor(self):
         version = self._call("--help", plain=True)
+        return {"version": version, "bridge": self.check_bridge()}
+
+    def check_bridge(self):
         state = self._call("doctor")
         if not state.get("connected"):
             raise Fault("OFFLINE：桥接未连接，请启动 EDA 专业版")
         if state.get("versionMatch") is False:
             raise Fault("VERSION：客户端与桥接版本不符")
-        return {"version": version, "bridge": state.get("bridgeVersion")}
+        return state.get("bridgeVersion")
 
     def sessions(self):
         return [

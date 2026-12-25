@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import secrets
@@ -19,7 +18,7 @@ from pydantic import BaseModel
 from . import VERSION
 from .cli import CLI, ROOT, Fault, now
 from .facts import anonymous, build
-from .model import Chat, Task, analyse, settings
+from .model import settings
 from .runtime import DATA, exclusive, instance_url
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -68,7 +67,6 @@ async def local(request: Request, call_next):
 class Query(BaseModel):
     sid: str = ""
     token: str = ""
-    task: Task | None = None
     doc: str = ""
     revision: str = ""
     view: str = "image"
@@ -124,40 +122,20 @@ def run(action, q, record):
             raise Fault("STALE：快照已变化，请刷新后再导出")
         record.update(revision=fresh.evidence.revision, result="MATCH_AT_READ")
         return anonymous(fresh)
-    if action == "analyse" and q.task:
-        if not q.task.consent or not settings()["enabled"]:
-            raise Fault("MODEL_DISABLED：需要配置模型并确认发送")
-        record.update(
-            model=settings(),
-            revision=p.evidence.revision,
-            input_sha256=hashlib.sha256(q.task.model_dump_json().encode()).hexdigest(),
-            locks=q.task.locks,
-        )
-        # Fresh read prevents decisions based on same-project edits.
-        fresh = build(cli.read(q.sid, ident))
-        if fresh.evidence.revision != p.evidence.revision:
-            raise Fault("STALE：工程内容改变，请刷新")
-        output = analyse(fresh, q.task, Chat())
-        if cli.identity(q.sid) != ident:
-            raise Fault("STALE：分析时工程切换")
-        record.update(
-            model=settings(),
-            usage=output["usage"],
-            result=output["status"],
-            revision=p.evidence.revision,
-        )
-        return output
     raise Fault("UNKNOWN_ACTION")
 
 
 @app.post("/api/{action}")
 def api(action: str, q: Query):
+    if action == "analyse":
+        return JSONResponse(
+            {"error": "单次分析入口已停用，请通过工作台 /api/tasks/start 授权任务"}, 410
+        )
     if action not in {
         "status",
         "select",
         "read",
         "export",
-        "analyse",
         "check",
         "preview",
     }:
@@ -229,9 +207,16 @@ def tasks(action: str, request: Request, v: dict):
     if request.headers.get("x-session") != nonce:
         return {"error": "请刷新页面"}
     try:
-        from .agent import dispatch
+        from .workbench import dispatch
 
-        if action == "start":
+        if (
+            action == "start"
+            and v.get("kind") != "native"
+            and (v.get("mode") == "从零设计" or v.get("source"))
+        ):
+            # No dependency on the user's editor or its discovery lock.
+            return dispatch(action, v, {}, threading.Lock(), CLI())
+        if action == "start" and v.get("kind") != "native":
             with lock:
                 return dispatch(action, v, cache, lock, cli)
         return dispatch(action, v, cache, lock, cli)
@@ -243,16 +228,8 @@ def tasks(action: str, request: Request, v: dict):
 
 @app.post("/api/execution/{action}")
 def execution(action: str, request: Request, v: dict):
-    from .providers import nonce
-    from .workshop import dispatch
-    if request.headers.get("x-session") != nonce:
-        return {"error": "请刷新页面"}
-    try:
-        return dispatch(action, v)
-    except Fault as exc:
-        return {"error": str(exc)}
-    except Exception:
-        return {"error": "工程请求无效或目录不可用"}
+    # Preserve historical URLs without an independent grant path.
+    return tasks(action, request, dict(v, kind="native"))
 
 
 dist = ROOT / "frontend/dist"

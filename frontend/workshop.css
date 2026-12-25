@@ -1,47 +1,6 @@
-.execution-tab,
-.workshop button[aria-pressed="true"],
-.workshop .picked {
-  color: var(--mint);
-  border-color: #427f79;
-}
-.workshop {
-  grid-template-columns: clamp(205px, 17vw, 275px) minmax(420px, 1fr) clamp(
-      270px,
-      23vw,
-      370px
-    );
-  overflow-wrap: anywhere;
-}
-.workshop article {
-  padding: 16px clamp(18px, 3vw, 50px) 48px;
-}
-.workshop h2 {
-  font-size: 22px;
-  letter-spacing: 0.02em;
-  margin: 8px 0 18px;
-}
-.workshop h3 {
-  margin: 25px 0 12px;
-}
 .workshop .row strong,
 .workshop b {
   color: var(--mint);
-}
-.workshop .brief {
-  max-width: 720px;
-  margin: 5vh auto;
-}
-.workshop textarea,
-.workshop select {
-  display: block;
-  width: 100%;
-  margin: 8px 0 20px;
-}
-.workshop textarea {
-  height: 175px;
-  resize: vertical;
-  padding: 14px;
-  font-size: 15px;
 }
 .workshop .accent {
   background: var(--mint);
@@ -53,19 +12,6 @@
 }
 .workshop button.accent:hover {
   background: #a2f1e3;
-}
-.workshop .run-card {
-  display: grid;
-  gap: 5px;
-  text-align: left;
-  width: 100%;
-  margin: 9px 0;
-  padding: 12px;
-  line-height: 1.55;
-}
-.workshop .run-card b {
-  color: #c7d8e9;
-  font-weight: 400;
 }
 .workshop details,
 .workshop .scope {
@@ -126,7 +72,7 @@
   color: #acc6de;
   font-size: 13px;
 }
-.workshop section button {
+.workshop.actions button {
   width: 100%;
   margin: 8px 0;
   justify-content: center;
@@ -140,6 +86,285 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.workshop aside > button:first-child {
+
+body {
+  margin: 0;
+}
+.studio {
+  height: calc(100vh - 100px);
+}
+.studio .tools {
+  margin-bottom: 16px;
+}
+.studio .tools .eyebrow {
+  margin: 0 0 0 auto;
+}
+.studio .tools button {
+  background: transparent;
+}
+.studio .tools [aria-pressed="true"],
+.studio .history-filter [aria-pressed="true"],
+.studio .mode-tabs [aria-pressed="true"],
+.studio .workshop [aria-pressed="true"],
+.studio .run-card[aria-current="true"] {
+  color: var(--mint);
+  border-color: #347467;
+  background: #15312f;
+}
+.studio .primary:hover:enabled {
+  background: #85edda;
+  color: #102525;
+}
+.studio aside h4 {
+  margin: 18px 0 6px;
+}
+.studio .pulse small {
+  display: block;
+  margin-top: 5px;
+  font:
+    12px "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+  color: #a8c9d9;
+}
+.studio .history-filter {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.studio .history-filter button {
+  flex: 1;
+  font-size: 12px;
+  padding: 5px 3px;
+  justify-content: center;
+}
+.studio button.run-card {
+  border: 1px solid transparent;
+  border-bottom-color: var(--line);
+  border-radius: 6px;
+  background: transparent;
+  display: grid;
   width: 100%;
+  text-align: left;
+  padding: 10px;
+  gap: 4px;
+}
+.studio button.run-card:hover {
+  background: #1c2b3b;
+}
+.run-card span {
+  font-size: 12px;
+  color: #acd5cd;
+}
+.run-card b {
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 400;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.run-card small,
+.delivery-card small {
+  font:
+    12px "Segoe UI",
+    "Microsoft YaHei",
+    sans-serif;
+}
+.studio .work-title {
+  margin: 22px 0 18px;
+}
+.studio .mode-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.studio .mode-tabs button {
+  padding: 10px 14px;
+  flex: 1;
+  justify-content: center;
+  font-size: 14px;
+}
+.studio .intro {
+  margin: 26px 0;
+  padding: 24px;
+  border: 1px solid #2b3a49;
+  border-radius: 10px;
+  background: #151e29;
+}
+.studio .intro h2 {
+  font-size: 18px;
+}
+.studio .intro select {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  margin: 8px 0;
+}
+.studio .flow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+  margin: 22px 0;
+  color: #dce6ef;
+}
+.studio .flow svg {
+  color: #61758a;
+  width: 16px;
+}
+.studio .coverage {
+  display: flex;
+  gap: 9px;
+  padding-top: 14px;
+  margin-bottom: 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: #a5cbc9;
+}
+.studio .coverage svg {
+  flex-shrink: 0;
+  color: var(--mint);
+  margin-top: 3px;
+}
+.studio .delivery-card {
+  padding: 0;
+  overflow: hidden;
+  width: 100%;
+  gap: 20px;
+  text-align: left;
+  background: #151e29;
+  border-radius: 10px;
+}
+.studio .delivery-card img {
+  width: 40%;
+  max-height: 215px;
+  object-fit: contain;
+  background: #080e14;
+  align-self: stretch;
+}
+.studio .delivery-card > span {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+.studio .delivery-card b {
+  font-size: 15px;
+  line-height: 1.8;
+  font-weight: 500;
+}
+.studio .delivery-card span span {
+  color: var(--mint);
+}
+.studio .assistant-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.studio .assistant-title h3 {
+  font-size: 16px;
+  margin: 0;
+}
+.studio .assistant-title button {
+  border: 0;
+  padding: 4px 7px;
+  color: #bcd1e7;
+}
+.studio .subline {
+  margin: 6px 0 12px;
+  font-size: 13px;
+}
+.studio .pulse {
+  padding: 10px 12px;
+  background: #1b3038;
+  color: #86ddcf;
+  margin: 10px 0;
+  border-radius: 6px;
+}
+.studio .catalog {
+  font-size: 13px;
+  margin: 14px 0;
+}
+.studio .catalog select,
+.studio .catalog textarea {
+  margin-top: 6px;
+}
+.studio .catalog textarea {
+  height: 76px;
+  min-height: 60px;
+}
+.studio .catalog p,
+.studio .scope-caption {
+  margin: 5px 0 10px;
+  font-size: 12px;
+}
+.studio .scope-caption {
+  text-align: center;
+}
+.studio .warn {
+  color: #f1c27a;
+}
+.studio .submit-row {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0 18px;
+}
+.studio .submit-row button {
+  flex: 1;
+  justify-content: center;
+  padding: 9px 5px;
+}
+.studio .next {
+  justify-content: center;
+  width: 100%;
+  margin: 9px 0;
+  color: var(--mint);
+}
+.studio .options {
+  border-top: 1px solid var(--line);
+  padding: 1px 0;
+  font-size: 13px;
+}
+.studio .options > summary {
+  color: #c0cfe1;
+}
+.studio .workshop .row {
+  flex-wrap: wrap;
+  padding: 10px 0;
+  justify-content: flex-start;
+}
+.studio .workshop .row h2 {
+  font-size: 20px;
+  margin: 0;
+}
+.studio .workshop .row strong {
+  margin-left: auto;
+  width: auto;
+}
+.studio .workshop .row button:last-child {
+  margin-left: auto;
+}
+.studio .workshop .actions .scope {
+  margin-top: 0;
+}
+.studio .workshop .scope p {
+  margin: 7px 0;
+}
+@media (max-width: 1190px) {
+  .studio article {
+    padding: 18px;
+  }
+  .studio .mode-tabs button {
+    padding: 8px;
+  }
+  .studio .intro {
+    padding: 14px;
+  }
+  .studio .flow {
+    font-size: 12px;
+    gap: 2px;
+  }
 }

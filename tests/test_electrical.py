@@ -1,4 +1,5 @@
 import unittest
+from backend.access import Catalog, Grant
 from backend.electrical import calculate, quantity, catalog
 from backend.design import Plan, verify
 from backend.cli import Fault
@@ -48,7 +49,9 @@ class DC(unittest.TestCase):
 
     def test_approval(self):
         with self.assertRaises(Fault):
-            catalog(None, "", "private", ["public"])
+            catalog(
+                Catalog(None, Grant("list", ("public",)), lambda: None, None), "private"
+            )
 
     def test_read_only_can_require_evidence(self):
         for scope, expected in (

@@ -1,7 +1,6 @@
 """直流稳态计算，所有数值只对输入条件负责。"""
 
-import math, re, json
-from uuid import UUID
+import math, re
 from .cli import Fault, now
 
 UNITS = {
@@ -129,31 +128,29 @@ def calculate(a):
     )
 
 
-def catalog(cli, sid, q, allowed):
-    if (
-        q not in allowed
-        or not re.fullmatch(r"[\w .Ω%+Ω-]{2,48}", q)
-        or str(UUID(sid)) != sid
-    ):
-        raise Fault("仅允许在已授权的公开检索词中选择")
-    rows = cli._call(
-        "invoke",
-        "--session",
-        sid,
-        "--code-file",
-        "backend/catalog.js",
-        "--args",
-        json.dumps(dict(keyword=q)),
-    )
+def catalog(tool, q):
+    rows = tool.search([q])[0]
     retain = [
-        r
+        {
+            k: r.get(k)
+            for k in (
+                "model",
+                "brand",
+                "code",
+                "symbol",
+                "footprint",
+                "datasheet",
+                "description",
+            )
+        }
         for r in rows
-        if r.get("code")
+        if r.get("model")
+        and r.get("code")
         and not str(r["code"]).startswith("C99")
         and r.get("footprint")
         and r.get("description")
     ]
-    retain.sort(key=lambda r: r["model"] != q)
+    retain.sort(key=lambda r: q not in (r.get("model"), r["code"]))
     return dict(
         keyword=q,
         source="嘉立创 lib_Device.batchSearchDevices · lcsc 模糊候选",

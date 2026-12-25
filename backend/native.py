@@ -49,7 +49,7 @@ class Editor:
         return info
 
     def invoke(self, script, **args):
-        if script not in ("measured", "operate", "catalog", "blank", "library"):
+        if script not in ("measured", "operate", "blank", "library"):
             raise Fault("不支持的操作")
         return self.cli._call(
             "invoke",

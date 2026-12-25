@@ -1,299 +1,326 @@
 import { Preview } from "./Preview";
+import { AnalysisReport } from "./AnalysisReport";
 import { useEffect, useRef, useState } from "react";
-import { api, consent } from "./Models";
+import {
+  ArrowRight,
+  CircuitBoard,
+  FileSearch,
+  GitBranch,
+  PanelLeft,
+  History,
+  ShieldCheck,
+  Settings2,
+  ChevronRight,
+} from "lucide-react";
+import { NativeReport, NativeActions } from "./Workshop";
+import {
+  useTasks,
+  taskApi,
+  permissions,
+  type Catalog,
+  type Ref,
+  type Item,
+} from "./useTasks";
+
+const modes = ["从零设计", "智能改版", "工程审查"];
+const modeIcons = [CircuitBoard, GitBranch, FileSearch];
+const describe = (x: Item) =>
+  (x.request || x.mode).replace(/\s+/g, " ").slice(0, 42);
+type Draft = { text: string; locks: string[] };
 export function Studio({
   sid,
   token,
   project,
   settings,
   browse,
-  sessions,
   request,
   configuring,
   feedback,
   busy,
 }: any) {
-  const [library, lib] = useState(""),
-    [words, allow] = useState("");
+  const {
+    job,
+    t,
+    task,
+    cfg,
+    msg,
+    say,
+    history,
+    reset,
+    refresh,
+    pending: submitting,
+    pick,
+    act,
+    generation,
+    catalog,
+    grant,
+    words,
+    allow,
+    valid,
+    canSearch,
+  } = useTasks(configuring, settings);
   const [view, pane] = useState("任务"),
     [n, docAt] = useState(0),
     [fold, toggle] = useState(false),
-    [width, resize] = useState(320);
+    [width, resize] = useState(338);
   const docs = project ? [...project.schematics, ...project.pcbs] : [];
-  const [mode, setMode] = useState("从零设计"),
+  const [mode, setMode] = useState(modes[0]),
+    [source, base] = useState(""),
     [text, ask] = useState(""),
-    [t, set] = useState<any>(),
-    [history, recent] = useState<any[]>([]),
-    [cfg, model] = useState<any>(),
-    [msg, say] = useState(""),
     [locks, lock] = useState<string[]>([]),
     [files, add] = useState<any>({}),
     [preset, presetTo] = useState("标准分析"),
     [limit, max] = useState(5),
     [budget, cap] = useState(40000);
-  const [submitting, pending] = useState(false);
-  const generation = useRef(0);
-  const binding = useRef("");
-  const drafts = useRef(
-    new Map<string, { mode: string; text: string; locks: string[] }>(),
-  );
   const bound = project
     ? [sid, project.uuid, project.evidence.revision].join("/")
     : "";
-  useEffect(() => {
-    const before = binding.current;
-    if (before === bound) return;
-    binding.current = bound;
-    generation.current++;
-    pending(false);
-    if (before) {
-      if (!t) drafts.current.set(before, { mode, text, locks });
-      reset();
-      docAt(0);
-      say("已解除上一工程绑定，附件和任务未带入。原任务可在最近任务中查看。");
-    }
-    if (bound && !t && !text && drafts.current.has(bound)) {
-      const draft = drafts.current.get(bound)!;
-      setMode(draft.mode);
-      ask(draft.text);
-      lock(draft.locks);
-      say("已恢复该工程的草稿，请重新核对附件。");
-    }
-  }, [bound]);
-  async function init() {
-    try {
-      model((await api("local/init")).active);
-      recent(await api("tasks/history"));
-    } catch (e) {
-      say(String(e));
-    }
-  }
-  useEffect(() => {
-    if (!configuring) init();
-  }, [configuring]);
-  async function load(id: string, selected = false) {
-    const current = generation.current;
-    try {
-      const x = await api("tasks/get", { id });
-      if (generation.current !== current) return;
-      set(x);
-      setMode(x.mode);
-      lock(x.locks);
-      if (selected) {
-        cap(x.budget);
-        max(x.limit);
-        presetTo("自定义");
-      }
-      const mismatch =
-        x.project_id &&
-        (project?.uuid !== x.project_id ||
-          project?.evidence.revision !== x.revision);
-      if (mismatch)
-        say("此记录属于其他工程或旧快照，仅可回看。请绑定原工程或新建任务。");
-      add(
-        mismatch
-          ? {}
-          : Object.fromEntries(
-              ["module", "firmware"]
-                .filter((k) => x[k] && Object.keys(x[k]).length > 0)
-                .map((k) => [k, x[k]]),
-            ),
-      );
-      if (!x.running) init();
-    } catch (e) {
-      if (generation.current === current) say(String(e));
-    }
-  }
-  useEffect(() => {
-    if (t?.running) {
-      const interval = setTimeout(() => load(t.id), 400);
-      return () => clearTimeout(interval);
-    }
-  }, [t]);
-  async function submit(ai: boolean) {
-    if (submitting) return;
-    const current = generation.current;
-    pending(true);
-    try {
-      const public_keywords =
-        mode === "从零设计" && library
-          ? words
-              .split(/[,，]/)
-              .map((x) => x.trim())
-              .filter(Boolean)
-          : [];
-      const active = (await api("local/init")).active;
-      if (current !== generation.current) return;
-      if (ai && !active) {
-        settings();
-        return;
-      }
-      if (
-        ai &&
-        !consent(
-          active,
-          "本轮最多 " +
-            limit +
-            " 次。任务累计软预算 " +
-            budget +
-            " Token，不能保证费用封顶。需求和追问、上轮方案摘要、锁定条件" +
-            (mode === "从零设计"
-              ? "，不读取工程"
-              : "，发送脱敏文档索引、器件及规格、坐标、脚号、网络及检查摘要") +
-            "，模型可读取下列附件的全部字段 " +
-            (Object.keys(files).join("、") || "无") +
-            "。允许发给官方库及模型的公开关键词：" +
-            public_keywords.join("、") +
-            "。请勿包含密钥或隐私。",
-        )
-      )
-        return;
-      const a = await api("tasks/start", {
-        ...files,
-        library,
-        public_keywords,
-        mode,
-        text,
-        locks,
-        sid,
-        token,
-        id: t?.id,
-        consent: ai,
-        active,
-        limit,
-        budget,
-      });
-      if (current !== generation.current) return;
-      pane("任务");
-      drafts.current.delete(bound);
-      say("");
-      ask("");
-      await load(a.id);
-    } catch (e) {
-      if (current === generation.current) say(String(e));
-    } finally {
-      if (current === generation.current) pending(false);
-    }
-  }
-  function download(md: boolean) {
-    if (
-      !confirm("导出包含方案、工程位号或用户输入摘要。对外分享前请检查并脱敏。")
-    )
-      return;
-    let data = JSON.stringify(
-      {
-        mode: t.mode,
-        status: t.status,
-        delivery: t.delivery,
-        executed: false,
-        audit: t.audit,
-        issues,
-        partial: t.partial,
-        reports: t.reports,
-        questions: t.questions,
-      },
-      null,
-      2,
-    );
-    if (md)
-      data = [
-        "# " + t.mode,
-        "状态 " + t.status + " · 仅为规划，未修改工程",
-        "## 保护范围",
-        t.locks.join("、"),
-        ...(t.partial
-          ? [
-              t.partial.title,
-              t.partial.reason,
-              t.partial.pending,
-              t.partial.resume,
-              JSON.stringify(t.partial.checks),
-            ]
-          : []),
-        "## 待确认",
-        ...t.questions,
-        ...t.reports.flatMap((r: any) => [
-          "## " + r.plan.title,
-          r.status,
-          r.plan.rationale,
-          "供电与计算 " + r.plan.power,
-          "独立复算 " + JSON.stringify(r.calculation ?? "无"),
-          "验收 " + r.plan.acceptance.join("、"),
-          ...r.plan.connections,
-          "BOM " + r.plan.bom.join("、"),
-          "风险 " + r.plan.risks.join("、"),
-        ]),
-        "## 本轮检查",
-        "    " + JSON.stringify(t.audit ?? {}),
-        ...issues.map(
-          (x: any) => x.rule + " · " + x.severity + " × " + x.count,
-        ),
-      ]
-        .map((s) => s.replaceAll("<", "&lt;"))
-        .join("\n\n");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([data], { type: "text/plain" }));
-    a.download = "plan-" + t.id + (md ? ".md" : ".json");
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
-  function reset() {
-    generation.current++;
-    pending(false);
-    pane("任务");
-    lib("");
-    allow("");
-    set(undefined);
-    lock([]);
-    ask("");
-    say("");
-    add({});
-    init();
-  }
+  const binding = useRef("");
+  const [filter, filterBy] = useState("全部");
+  const drafts = useRef(new Map<string, Draft>());
+  const panel = useRef<HTMLElement>(null);
+  const conversation = useRef<HTMLElement>(null);
+  const delivered = history.items.filter(
+    (x) => x.kind === "native" && x.status === "交付",
+  );
+  const origin = delivered.find((x) => x.id === source);
+  const items = history.items.filter(
+    (x) =>
+      filter === "全部" ||
+      (filter === "已交付" ? x.status === "交付" : x.kind === "analysis"),
+  );
   const matching =
     !t?.project_id ||
-    (t.project_id === project?.uuid &&
-      t.revision === project?.evidence.revision);
-  const ready =
-    (mode === "从零设计" || project) &&
-    text.trim() &&
-    !t?.running &&
+    (source
+      ? source === t.source && !!origin
+      : t.project_id === project?.uuid &&
+        t.revision === project?.evidence.revision);
+  const fromReview = !!t && mode !== t.mode;
+  const hasBase = mode === modes[0] || !!(source ? origin : project);
+  const needsWindow = mode !== modes[0] && !source;
+  const livePreview = view !== "任务" && project && !needsWindow;
+  const free =
+    !task?.running &&
     !submitting &&
-    !busy &&
+    !(needsWindow && busy) &&
+    !livePreview &&
     matching;
-  const checks = Object.entries(t?.audit || {});
-  const failed = checks
-    .filter(([name, value]) => value === "FAIL" && name !== "原理图无报告项")
-    .map(([name]) => (name === "官方 DRC" ? "PCB DRC" : name));
-  const unknown = checks
-    .filter(([, value]) => value === "UNKNOWN")
-    .map(([name]) => name);
-  const warnings = t?.audit?.["原理图官方警告及错误合计"];
-  const issues = t?.evidence?.E0?.data?.checks?.issues ?? [];
+  const ready = free && hasBase && !!text.trim();
+  const nativeSupported =
+    history.enabled &&
+    (mode === modes[0] || (mode === modes[1] && origin && !origin.source));
+  const restriction = locks.length || Object.keys(files).length;
+  const nativeReady =
+    free &&
+    nativeSupported &&
+    canSearch &&
+    !restriction &&
+    (!!text.trim() || (!!t && !fromReview));
+  const canAnswer = job?.status === "待补充";
+  const canRetry =
+    job?.status === "停止" &&
+    ((!!job.plan && !job.failure) ||
+      (!!job.failure &&
+        job.resumable &&
+        !job.correction &&
+        job.round < 3 &&
+        (!job.source || !!job.recovery)));
+
+  const projectLabel =
+    mode === modes[0]
+      ? "不读取当前窗口"
+      : source
+        ? "交付记录 " + source.slice(0, 6)
+        : project?.name || "未选择工程";
+
+  function key(m = mode, s = source, b = bound, taskId = task?.id) {
+    return [taskId || "draft", m, m === modes[0] ? "" : s || b].join("/");
+  }
+  function stash(k = key()) {
+    if (text || locks.length) drafts.current.set(k, { text, locks });
+    else drafts.current.delete(k);
+  }
+  function restore(k: string, required: string[] = []) {
+    const draft = drafts.current.get(k);
+    ask(draft?.text || "");
+    lock(Array.from(new Set([...required, ...(draft?.locks || [])])));
+  }
+  function top() {
+    pane("任务");
+    if (panel.current) panel.current.scrollTop = 0;
+    if (conversation.current) conversation.current.scrollTop = 0;
+  }
+  function start(m: string, s = "", fresh = false) {
+    stash();
+    reset();
+    add({});
+    setMode(m);
+    base(s);
+    const k = key(m, s, bound, "");
+    if (fresh) drafts.current.delete(k);
+    restore(k);
+    top();
+  }
+  useEffect(() => {
+    if (t?.locks?.length && matching)
+      lock((old) => Array.from(new Set([...old, ...t.locks])));
+  }, [t?.run_id, t?.locks?.length, matching]);
+  function revise() {
+    stash();
+    setMode(modes[1]);
+    restore(key(modes[1]), locks);
+    grant("off");
+    allow("");
+    say("已保留审查需求和锁定项。请补充希望改变的功能，提交时重新核对工程。");
+    top();
+  }
+  useEffect(() => {
+    const before = binding.current;
+    binding.current = bound;
+    docAt(0);
+    if (before === bound) return;
+    if (!source && mode !== modes[0] && !job) {
+      if (!before && !task) {
+        if (!text && !locks.length) restore(key());
+        grant("off");
+        allow("");
+        return;
+      }
+      stash(key(mode, source, before));
+      reset();
+      add({});
+      restore(key(mode, source, bound, ""));
+      say("已切换工程。草稿按工程隔离，附件和授权请重新确认。");
+      top();
+    }
+  }, [bound]);
+  async function select(ref: Ref, expectedRun?: string) {
+    stash();
+    top();
+    add({});
+    ask("");
+    lock([]);
+    base("");
+    const x = await pick(ref);
+    if (!x) return;
+    if (expectedRun && expectedRun !== x.run_id)
+      say("前序分析已有新对话，当前显示该任务的最新记录。");
+    setMode(x.mode);
+    base(x.source || "");
+    const mismatch =
+      x.project_id &&
+      !x.source &&
+      (project?.uuid !== x.project_id ||
+        project?.evidence.revision !== x.revision);
+    if (mismatch) {
+      say("此记录属于其他工程或旧快照，仅可回看。请绑定原工程或新建任务。");
+      return;
+    }
+    restore(key(x.mode, x.source || "", bound, x.id), x.locks);
+    if (x.kind === "analysis") {
+      cap(x.budget);
+      max(x.limit);
+      presetTo("自定义");
+      add(
+        Object.fromEntries(
+          ["module", "firmware"]
+            .filter((k) => x[k] && Object.keys(x[k]).length)
+            .map((k) => [k, x[k]]),
+        ),
+      );
+    }
+  }
+  function pickJob(id: string) {
+    select({ kind: "native", id });
+  }
+  async function submit(kind: "local" | "model" | "native") {
+    const native = kind === "native";
+    const ai = kind !== "local";
+    const link = t && (native || fromReview || !!t.model !== ai);
+    const body = {
+      ...files,
+      mode,
+      source,
+      text,
+      locks,
+      ...(link
+        ? { parent: t.id, parent_run: t.run_id }
+        : t
+          ? { id: t.id }
+          : {}),
+      ...(!native
+        ? { sid: source ? "" : sid, token: source ? "" : token, limit, budget }
+        : {}),
+    };
+    const notice = native
+      ? nativeConsent
+      : ai
+        ? "本轮最多 " +
+          limit +
+          " 次。任务累计软预算 " +
+          budget +
+          " Token。需求、追问、前序摘要和锁定条件" +
+          (mode === modes[0]
+            ? "，不读取工程"
+            : "，发送脱敏文档索引、器件、坐标、脚号、网络及检查摘要") +
+          "。模型可读附件的全部字段 " +
+          (Object.keys(files).join("、") || "无") +
+          "。软预算不能保证费用封顶。"
+        : "";
+    if (await act("start", native ? "native" : "analysis", body, notice)) {
+      filterBy("全部");
+      drafts.current.delete(key());
+      ask("");
+      top();
+    }
+  }
+  const nativeConsent =
+    "本轮需求和补充、前序需求与建议、最小电路事实、公开器件及必要的失败证据。每个方案至多 20 次请求，软预算 180000 Token。会准备隔离空白工程或副本，实际写入另行授权。";
+  async function run(verb: string) {
+    if (!job) return;
+    const notice = ["answer", "correct"].includes(verb) ? nativeConsent : "";
+    if (
+      await act(
+        verb,
+        "native",
+        { id: job.id, ...(verb === "answer" ? { text } : {}) },
+        notice,
+      )
+    ) {
+      if (verb === "answer") {
+        drafts.current.delete(key());
+        ask("");
+      }
+      if (verb !== "open") top();
+    }
+  }
   return (
     <main
       className="studio"
       style={{
         gridTemplateColumns:
-          (fold ? "0px" : "200px") + " minmax(380px,1fr) " + width + "px",
+          (fold ? "0px" : "clamp(210px,17vw,260px)") +
+          " minmax(370px,1fr) " +
+          width +
+          "px",
       }}
     >
       <aside style={{ visibility: fold ? "hidden" : "visible" }}>
         <button
           className="primary"
-          onClick={() => {
-            drafts.current.delete(bound);
-            reset();
-          }}
+          disabled={submitting}
+          onClick={() => start(mode, source, !task)}
         >
           ＋ 新建任务
         </button>
-        <button className="nav" onClick={() => pane("任务")}>
-          任务与报告
+        <button className="nav" onClick={browse}>
+          <CircuitBoard size={16} />
+          工程浏览
+          <ArrowRight size={14} />
         </button>
         {project && (
           <>
-            <h3>{project.name}</h3>
+            <h3>当前窗口 · {project.name}</h3>
             {docs.map((d, i) => (
               <button
                 className="nav"
@@ -313,31 +340,95 @@ export function Studio({
             ))}
           </>
         )}
-        <h3>最近任务</h3>
-        {history.map((x) => (
+        <h4>
+          <span>最近任务</span>
+          <button aria-label="刷新任务" onClick={refresh}>
+            <History size={15} />
+          </button>
+        </h4>
+        {history.warning && <p role="alert">{history.warning}</p>}
+        {history.items.length === 0 && (
+          <p>规划、审查和工程交付都保存在本机。</p>
+        )}
+        <div className="history-filter" role="group" aria-label="筛选任务">
+          {["全部", "已交付", "只读"].map((x) => (
+            <button
+              key={x}
+              aria-pressed={x === filter}
+              onClick={() => filterBy(x)}
+            >
+              {x}
+            </button>
+          ))}
+        </div>
+        {!!history.items.length && !items.length && <p>没有符合条件的记录。</p>}
+        {items.map((x) => (
           <button
-            className="nav"
-            key={x.id}
-            onClick={() => {
-              reset();
-              load(x.id, true);
-            }}
+            key={x.kind + x.id}
+            className="run-card"
+            disabled={submitting}
+            aria-current={
+              task?.kind === x.kind && task?.id === x.id ? "true" : undefined
+            }
+            onClick={() => select(x)}
           >
-            {x.mode} · {x.time ? new Date(x.time).toLocaleString() : x.status}
+            <span>
+              {x.mode} · {x.status}
+            </span>
+            <b>{describe(x)}</b>
+            <small>
+              {x.kind === "native" ? "原生工程" : "只读分析"} ·{" "}
+              {x.time &&
+                new Date(x.time).toLocaleString("zh-CN", {
+                  month: "numeric",
+                  day: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                })}
+            </small>
           </button>
         ))}
-        <button onClick={browse}>浏览工程资源 →</button>
       </aside>
-      <article>
+      <article ref={panel}>
         <div className="tools">
-          <button onClick={() => toggle(!fold)}>
-            {fold ? "展开资源" : "收起资源"}
+          <button
+            aria-label={fold ? "展开资源" : "收起资源"}
+            onClick={() => toggle(!fold)}
+          >
+            <PanelLeft size={15} />
           </button>
-          <button onClick={() => pane("任务")}>任务与报告</button>
+          <button onClick={() => pane("任务")} aria-pressed={view === "任务"}>
+            任务与报告
+          </button>
+          {task?.parent && (
+            <button
+              onClick={() =>
+                select({ kind: "analysis", id: task.parent }, task.parent_run)
+              }
+            >
+              前序分析
+            </button>
+          )}
+          {source && (
+            <button onClick={() => pickJob(source)}>查看来源工程</button>
+          )}
           <span className="eyebrow">
-            只读 · {project?.name || "未绑定工程"}
+            {view !== "任务"
+              ? "窗口只读 · " + project?.name
+              : job
+                ? "独立副本"
+                : projectLabel}
           </span>
         </div>
+        {msg && <div role="alert">{msg}</div>}
+        {feedback && (needsWindow || !busy) && (
+          <p role="status">
+            {String(feedback).includes("OFFLINE")
+              ? "EDA 未连接。交付记录可离线核对，查库或执行前请启动专业版并刷新窗口。"
+              : feedback}
+          </p>
+        )}
         {project && view !== "任务" ? (
           <>
             {view === "预览" && docs[n] && (
@@ -402,425 +493,503 @@ export function Studio({
               </>
             )}
           </>
+        ) : job ? (
+          <NativeReport key={job.id} job={job} run={run} pending={submitting} />
         ) : (
           <>
-            <h2>设计与工程决策</h2>
-            {feedback && <p role="status">{feedback}</p>}
-            <div className="row">
-              {["从零设计", "智能改版", "工程审查"].map((x) => (
-                <button
-                  key={x}
-                  disabled={!!t}
-                  className={mode === x ? "active" : ""}
-                  onClick={() => setMode(x)}
-                >
-                  {x}
-                </button>
-              ))}
-            </div>
-            {mode !== "从零设计" && !project && (
-              <p>从顶部选择 EDA 窗口，读回后即可开始。</p>
+            {!t && (
+              <>
+                <h2 className="work-title">硬件设计工作台</h2>
+                <div className="mode-tabs" role="group" aria-label="选择任务">
+                  {modes.map((x, i) => {
+                    const Icon = modeIcons[i];
+                    return (
+                      <button
+                        key={x}
+                        disabled={submitting}
+                        aria-pressed={mode === x}
+                        onClick={() => {
+                          if (mode !== x) start(x);
+                        }}
+                      >
+                        <Icon size={17} />
+                        {x}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="intro">
+                  <h2>
+                    {mode === modes[0]
+                      ? "从需求开始设计"
+                      : mode === modes[1]
+                        ? "为已有工程规划改动"
+                        : "核对已有工程"}
+                  </h2>
+                  {mode !== modes[0] && (
+                    <>
+                      <label>
+                        选择工程
+                        <select
+                          aria-label="选择工程"
+                          value={source}
+                          disabled={submitting}
+                          onChange={(e) => start(mode, e.target.value)}
+                        >
+                          <option value="">
+                            {project
+                              ? "当前窗口 · " + project.name
+                              : "从顶部选择 EDA 窗口，或选择已交付工程"}
+                          </option>
+                          {delivered.map((x) => (
+                            <option key={x.id} value={x.id}>
+                              交付 · {describe(x)} · {x.id.slice(0, 6)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {!!source && (
+                        <p>
+                          交付快照只读。提交后将核对原生文件及保存重开记录，查看编辑器最新状态请绑定顶部窗口。
+                        </p>
+                      )}
+                    </>
+                  )}
+                  <p>
+                    {mode === modes[0]
+                      ? "说明设计用途、电源、接口和尺寸要求。可先让助手比较方案，也可直接准备可执行的原生工程方案。"
+                      : mode === modes[1]
+                        ? "描述新增功能和必须保留的对象。助手会结合已有器件、引脚及网络分析修改范围。"
+                        : "可直接运行本机检查，也可请模型结合工程证据说明风险。审查后可保留上下文继续改版。"}
+                  </p>
+                  {mode !== modes[2] && (
+                    <div className="flow">
+                      <span>需求与选型</span>
+                      <ChevronRight />
+                      <span>确认方案</span>
+                      <ChevronRight />
+                      <span>副本执行</span>
+                      <ChevronRight />
+                      <span>重开验收</span>
+                    </div>
+                  )}
+                  {mode !== modes[2] && (
+                    <p className="coverage">
+                      <ShieldCheck size={18} />
+                      {!history.enabled
+                        ? "未启用隔离工程目录，当前可进行只读分析。"
+                        : mode === modes[0]
+                          ? "原生执行当前支持低压直流、贴片指示支路及两针电源。其他电路可进行通用规划。"
+                          : nativeSupported
+                            ? "可在独立副本上新增一条指示支路，保护原有器件、端点、走线和板框。"
+                            : "只读规划适用于已绑定工程。原生改版目前仅支持已交付的单支路板。"}
+                    </p>
+                  )}
+                </div>
+                {(origin || (mode === modes[0] && delivered[0])) && (
+                  <DeliveryCard item={origin || delivered[0]} open={pickJob} />
+                )}
+              </>
             )}
-            {msg && <div role="alert">{msg}</div>}
-            {!!project?.diagnostics.length && mode !== "从零设计" && (
+            {t && <h2 className="work-title">{t.mode} · 只读分析</h2>}
+            {!source && !!project?.diagnostics.length && mode !== modes[0] && (
               <button className="diagnostics" onClick={() => pane("检查")}>
                 读回诊断 {project.diagnostics.length} 项 ·{" "}
                 {project.diagnostics[0].message} →
               </button>
             )}
             {t && (
-              <>
-                <h3>{t.status}</h3>
-                {!!checks.length && t.project_id && (
-                  <div className="review-summary" role="status">
-                    <b>
-                      {warnings != null &&
-                        "原理图警告及错误 " + warnings + " 项 · "}
-                      PCB DRC {t.audit["官方 DRC"] || "UNKNOWN"}
-                    </b>
-                    {!!failed.length && <div>未通过 · {failed.join("、")}</div>}
-                    {!!unknown.length && (
-                      <div>待核实 · {unknown.join("、")}</div>
-                    )}
-                    {!!issues.length && (
-                      <details>
-                        <summary>查看原理图规则与数量</summary>
-                        {issues.map((issue: any, i: number) => (
-                          <div key={i}>
-                            {issue.rule || "规则未标明"} · {issue.severity} ×{" "}
-                            {issue.count}
-                          </div>
-                        ))}
-                      </details>
-                    )}
-                    {t.evidence?.official && (
-                      <small>
-                        官方检查{" "}
-                        {new Date(t.evidence.official.time).toLocaleString()}
-                      </small>
-                    )}
-                  </div>
-                )}
-                {t.allocation?.exceeded && (
-                  <div role="alert">
-                    已超出软预算 {Math.abs(t.allocation.remaining)}{" "}
-                    Token，已停止后续调用。费用未知。
-                  </div>
-                )}
-                <p>历史快照 · {t.project || "无工程"} · 继续时重新校验</p>
-                {t.turns.map((s: string, i: number) => (
-                  <div className="notice" key={i}>
-                    {s}
-                  </div>
-                ))}
-                {t.running && t.waiting && (
-                  <p role="status">
-                    {t.waiting.phase || "准备请求"} · 本次{" "}
-                    {Math.floor(t.waiting.elapsed_ms / 1000)} 秒 /{" "}
-                    {t.model.timeout} 秒
-                    {t.waiting.last_data_ms != null &&
-                      " · 距上次数据 " +
-                        Math.max(
-                          0,
-                          Math.floor(
-                            (t.waiting.elapsed_ms - t.waiting.last_data_ms) /
-                              1000,
-                          ),
-                        ) +
-                        " 秒"}
-                  </p>
-                )}
-                {!!t.timings?.length && (
-                  <details>
-                    <summary>请求耗时</summary>
-                    {t.timings.map((m: any, i: number) => (
-                      <p key={i}>
-                        第 {i + 1} 轮 · 响应头 {m.header_ms ?? "—"} ms · 首段{" "}
-                        {m.first_data_ms ?? "—"} ms · 总计 {m.total_ms} ms
-                      </p>
-                    ))}
-                  </details>
-                )}
-                {t.running && t.preview && (
-                  <div className="notice" role="status">
-                    生成中 · 未验证
-                    <br />
-                    {t.preview}
-                  </div>
-                )}
-                {!!t.steps.length && (
-                  <div className="notice">
-                    <b>模型解读</b> {t.steps.at(-1).summary}
-                    {["constraints", "preferences"].map((k, i) => (
-                      <p key={k}>
-                        {i ? "偏好" : "约束"} ·{" "}
-                        {Array.from(
-                          new Set(t.steps.flatMap((x: any) => x[k])),
-                        ).join("、") || "未提取"}
-                      </p>
-                    ))}
-                  </div>
-                )}
-                {t.partial && (
-                  <div role="alert">
-                    <b>{t.partial.title}</b>
-                    <p>{t.partial.pending}</p>
-                    <p>未核实 {t.partial.unknown.join("、")}</p>
-                    {t.partial.resume}
-                  </div>
-                )}
-                <details open={t.running}>
-                  <summary>执行记录 · {t.events.length} 条</summary>
-                  {t.events.map((e: any, i: number) => (
-                    <div key={i} className="evidence">
-                      {e.time.slice(11, 19)} UTC　{e.message}
-                    </div>
-                  ))}
-                </details>
-                {t.running ? (
-                  <button
-                    onClick={() =>
-                      api("tasks/cancel", { id: t.id }).then(() =>
-                        say("已请求停止，等待在途调用返回"),
-                      )
-                    }
-                  >
-                    取消任务
-                  </button>
-                ) : (
-                  <div className="row">
-                    <button onClick={() => download(false)}>导出 JSON</button>
-                    <button onClick={() => download(true)}>
-                      导出 Markdown
-                    </button>
-                    <button
-                      onClick={async () => {
-                        if (confirm("删除本机记录？")) {
-                          await api("tasks/delete", { id: t.id });
-                          reset();
-                        }
-                      }}
-                    >
-                      删除任务
-                    </button>
-                  </div>
-                )}
-                {t.questions.map((q: string) => (
-                  <p key={q} className="ok">
-                    {q}
-                  </p>
-                ))}
-                {t.reports.map((r: any, i: number) => (
-                  <div key={i}>
-                    {r.status === "FAIL"
-                      ? "已拒绝"
-                      : i === 0
-                        ? "优先复核 · 未授权实施"
-                        : "备选"}
-                    <Report r={r} />
-                  </div>
-                ))}
-                <details>
-                  <summary>工具证据与提案记录</summary>
-                  <pre>
-                    {JSON.stringify([t.evidence, t.rounds, t.steps], null, 2)}
-                  </pre>
-                </details>
-              </>
+              <AnalysisReport
+                t={t}
+                cancel={() => act("cancel", "analysis", { id: t.id })}
+                remove={async () => {
+                  if (await act("delete", "analysis", { id: t.id }))
+                    start(mode, source);
+                }}
+              />
             )}
           </>
         )}
       </article>
-      <section>
-        <input
-          aria-label="助手宽度"
-          type="range"
-          min="290"
-          max="425"
-          value={width}
-          onChange={(e) => resize(+e.target.value)}
-        />
-        <h3>设计助手</h3>
-        <select
-          aria-label="助手模式"
-          disabled={!!t}
-          value={mode}
-          onChange={(e) => setMode(e.target.value)}
-        >
-          {["从零设计", "智能改版", "工程审查"].map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
-        {t && (
-          <p>{t.running ? t.events.at(-1)?.message || t.status : t.status}</p>
-        )}
-        <textarea
-          placeholder={
-            t ? "补充资料或继续提问" : "描述需求、现有资源和必须保留的条件…"
-          }
-          value={text}
-          disabled={submitting}
-          onChange={(e) => ask(e.target.value)}
-        />
-        <div className="row">
-          <button disabled={!ready || !!t?.model} onClick={() => submit(false)}>
-            本机基础检查
-          </button>
-          <button
-            disabled={!ready || (!!t && !t.model)}
-            onClick={() => submit(true)}
-          >
-            {cfg ? "授权并规划" : "配置模型"}
+      <section ref={conversation}>
+        <div className="assistant-title">
+          <h3>设计助手</h3>
+          <button onClick={settings} title={cfg?.model || "模型管理中心"}>
+            <Settings2 size={15} />
+            模型管理
           </button>
         </div>
-        <p>
-          基础检查与 AI 请分任务运行。历史保存在本机，报告可能包含工程信息。
+        <p className="subline">
+          {mode} ·{" "}
+          {job
+            ? job.source
+              ? "基于交付 " + job.source.slice(0, 6)
+              : "原生工程"
+            : projectLabel}
         </p>
-
-        <h3>{project?.name || "未绑定工程"}</h3>
-        <button onClick={settings}>{cfg?.model || "模型管理中心"}</button>
-        <h3>禁止修改</h3>
-        {["接线", "固件", "原理图", "PCB", "换件"].map((k) => (
-          <label key={k}>
-            <input
-              type="checkbox"
-              checked={locks.includes(k)}
-              disabled={t?.locks.includes(k)}
-              onChange={() =>
-                lock(
-                  locks.includes(k)
-                    ? locks.filter((x) => x !== k)
-                    : [...locks, k],
-                )
-              }
-            />
-            {k}
-          </label>
-        ))}
-        <h3>资料 · JSON</h3>
-        {["firmware", "module"].map((k, i) => (
-          <label key={k} className="file">
-            {i ? "模块" : "固件"}
-            {files[k] ? "已载入" : ""}
-            <input
-              type="file"
-              accept=".json"
-              onChange={async (e) => {
-                const current = generation.current;
-                try {
-                  const f = e.target.files?.[0];
-                  if (!f || f.size > 12000) throw Error();
-                  const v = JSON.parse(await f.text());
-                  if (
-                    !v ||
-                    typeof v !== "object" ||
-                    Array.isArray(v) ||
-                    !Object.keys(v).length
-                  )
-                    throw Error();
-                  if (generation.current === current)
-                    add((prev: object) => ({ ...prev, [k]: v }));
-                } catch {
-                  say("需要 12 KB 内 JSON 对象");
-                }
-              }}
-            />
-          </label>
-        ))}
-        {mode === "从零设计" && (
-          <details>
-            <summary>公开器件检索授权</summary>
-            <p>
-              只向系统库发送下列公开词，器件资料可返回模型。选择 CLI
-              会话不读取其工程。
-            </p>
-            <select
-              aria-label="器件库会话"
-              value={library}
-              onChange={(e) => lib(e.target.value)}
-            >
-              <option value="">不授权</option>
-              {sessions.map((x: any) => (
-                <option key={x.id} value={x.id}>
-                  {x.label} · {x.id.slice(0, 6)}
-                </option>
-              ))}
-            </select>
-            <textarea
-              aria-label="公开检索词"
-              value={words}
-              onChange={(e) => allow(e.target.value)}
-              placeholder="仅公开词，逗号分隔，最多10条"
-            />
-          </details>
+        {task && (
+          <div className="pulse" role="status">
+            {task.running
+              ? task.events.at(-1)?.message || task.status
+              : task.status}
+            {task.catalog && task.catalog !== "off" && (
+              <small>
+                {task.running ? "本轮" : "上轮"}检索 ·{" "}
+                {task.catalog === "auto"
+                  ? "自主选择公开词"
+                  : task.public_keywords?.join("、")}
+              </small>
+            )}
+          </div>
         )}
-        <h3>任务累计软预算 · {budget} Token</h3>
-        <select
-          aria-label="任务预算"
-          value={preset}
-          onChange={(e) => {
-            const k = e.target.value;
-            presetTo(k);
-            const v = (
-              {
-                快速分析: [3, 20000],
-                标准分析: [5, 40000],
-                深度分析: [8, 80000],
-              } as Record<string, number[]>
-            )[k];
-            if (v) {
-              max(v[0]);
-              cap(v[1]);
-            }
-          }}
-        >
-          {["快速分析", "标准分析", "深度分析", "自定义"].map((k) => (
-            <option key={k}>{k}</option>
-          ))}
-        </select>
-        <details open={preset === "自定义"}>
-          <summary>高级设置 · 至多 {limit} 次</summary>
-          <h3>单轮调用上限 · 1 至 8</h3>
-          <input
-            type="number"
-            value={limit}
-            min={1}
-            max={8}
-            onChange={(e) => max(+e.target.value)}
-          />
-          <p>包含续问，服务用量优先，缺失时预估，实际费用未知</p>
-          <input
-            type="number"
-            min={1}
-            max={100000}
-            value={budget}
-            onChange={(e) => cap(+e.target.value)}
-          />
-        </details>
-        {t?.allocation && (
-          <details>
-            <summary>用量与预留</summary>已计 {t.allocation.spent ?? "—"} /{" "}
-            {t.allocation.user} · 末轮预留 {t.allocation.reserved} · 费用未知
-            <pre>{JSON.stringify(t.usage, null, 2)}</pre>
-          </details>
+        {livePreview && (
+          <button className="next" onClick={top}>
+            当前预览来自其他窗口，返回本任务
+          </button>
         )}
-        {t && (
+        {source && !job && <p>仅使用交付快照，未重新运行 EDA 检查。</p>}
+        {job?.status === "交付" && (
           <>
-            <p>
-              请求 {t.calls} 次 · {t.elapsed_ms ?? "—"} ms
-            </p>
-            <p>
-              Token{" "}
-              {t.usage.map((u: any) => u.tokens ?? "未知").join(" / ") || "—"}
-            </p>
-            <h3>检查覆盖</h3>
-            {Object.entries(t.audit || {}).map(([k, v]) => (
-              <div className="row" key={k}>
-                {k}
-                <b>{String(v)}</b>
-              </div>
-            ))}
+            <button className="primary" onClick={() => start(modes[2], job.id)}>
+              审查此工程
+            </button>
+            <button className="next" onClick={() => start(modes[1], job.id)}>
+              {job.source ? "只读改版规划" : "基于此板改版"}
+              <ArrowRight size={14} />
+            </button>
           </>
         )}
+        {job &&
+          !job.failure &&
+          !job.correction &&
+          !job.running &&
+          (job.status.startsWith("会话中止") ||
+            job.status === "已取消" ||
+            (job.status === "停止" && !job.plan)) && (
+            <button
+              className="next"
+              disabled={submitting}
+              onClick={() => {
+                start(job.mode, job.source);
+                ask(job.request);
+                say("已带入原需求，请核对来源和约束。重新规划需再次授权。");
+              }}
+            >
+              用原需求新建草稿
+            </button>
+          )}
+        {t?.mode === modes[2] && !fromReview && (
+          <button
+            className="next"
+            disabled={!free || !hasBase}
+            onClick={revise}
+          >
+            带入审查结果继续改版 <ArrowRight size={14} />
+          </button>
+        )}
+        {(!job || canAnswer) && (
+          <>
+            {canAnswer && <p>{job?.question}</p>}
+            <textarea
+              aria-label="设计需求"
+              placeholder={
+                canAnswer
+                  ? "回答设计助手的问题"
+                  : fromReview
+                    ? "说明要新增或调整的功能…"
+                    : t
+                      ? "补充资料或继续提问"
+                      : mode === modes[2]
+                        ? "描述希望检查的连接、接口或风险…"
+                        : "描述功能、供电、目标参数和需要保留的条件…"
+              }
+              value={text}
+              disabled={submitting}
+              onChange={(e) => ask(e.target.value)}
+            />
+          </>
+        )}
+        {!task?.running && (!job || canAnswer || canRetry) && (
+          <div className="catalog">
+            <label>
+              公开器件检索授权
+              <select
+                value={catalog}
+                disabled={submitting || task?.running}
+                onChange={(e) => {
+                  grant(e.target.value as Catalog);
+                  allow("");
+                }}
+              >
+                {Object.entries(permissions).map(([k, v]) => (
+                  <option value={k} key={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {catalog === "list" && (
+              <textarea
+                aria-label="公开检索词"
+                value={words}
+                disabled={submitting}
+                onChange={(e) => allow(e.target.value)}
+                placeholder="完整关键词或 C 编号，逗号分隔，最多 10 条"
+              />
+            )}
+            <p>
+              {!valid
+                ? "请填写 1 至 10 个公开器件词。"
+                : catalog === "off"
+                  ? nativeSupported || job
+                    ? "本机检查无需模型。准备原生方案需授权查库。"
+                    : "不查询器件库。使用 AI 时将另行确认模型授权。"
+                  : (catalog === "auto"
+                      ? "允许自主选择公开词、系列和编号。"
+                      : "仅发送完整词及本轮命中的复核编号。") +
+                    "查库使用独立后台会话。授权仅本轮有效。"}
+            </p>
+          </div>
+        )}
+        {canAnswer && (
+          <button
+            className="primary"
+            disabled={!!livePreview || !canSearch || !text.trim() || submitting}
+            onClick={() => run("answer")}
+          >
+            补充并继续
+          </button>
+        )}
+        {!job && (
+          <>
+            {nativeSupported && (
+              <>
+                <button
+                  className="primary"
+                  disabled={!nativeReady}
+                  onClick={() => submit("native")}
+                >
+                  {t && !fromReview
+                    ? "接续需求，准备原生方案"
+                    : "准备原生工程方案"}
+                </button>
+                {!!restriction && (
+                  <p className="warn">
+                    附加锁定项或附件暂不支持自动执行，请使用只读分析。
+                  </p>
+                )}
+                {!restriction && (
+                  <p className="scope-caption">限指示支路 · 写入前单独确认</p>
+                )}
+              </>
+            )}
+            <div className="submit-row">
+              <button disabled={!ready} onClick={() => submit("local")}>
+                本机基础检查
+              </button>
+              <button
+                disabled={!ready || !valid}
+                onClick={() => submit("model")}
+              >
+                {cfg
+                  ? mode === modes[2]
+                    ? "AI 审查"
+                    : t?.model && !fromReview
+                      ? "继续分析"
+                      : "AI 只读规划"
+                  : "配置模型"}
+              </button>
+            </div>
+            {!hasBase && <p className="warn">请先选择工程。</p>}
+            <details className="options">
+              <summary>保护范围与资料 {restriction ? "· 已设置" : ""}</summary>
+              <h3>禁止修改</h3>
+              {["接线", "固件", "原理图", "PCB", "换件"].map((k) => (
+                <label key={k}>
+                  <input
+                    type="checkbox"
+                    checked={locks.includes(k)}
+                    disabled={t?.locks.includes(k)}
+                    onChange={() =>
+                      lock(
+                        locks.includes(k)
+                          ? locks.filter((x) => x !== k)
+                          : [...locks, k],
+                      )
+                    }
+                  />
+                  {k}
+                </label>
+              ))}
+              <h3>资料 · JSON</h3>
+              {["firmware", "module"].map((k, i) => (
+                <label key={k} className="file">
+                  {i ? "模块" : "固件"}
+                  {files[k] ? "已载入" : ""}
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={async (e) => {
+                      const current = generation.current;
+                      try {
+                        const f = e.target.files?.[0];
+                        if (!f || f.size > 12000) throw Error();
+                        const v = JSON.parse(await f.text());
+                        if (
+                          !v ||
+                          typeof v !== "object" ||
+                          Array.isArray(v) ||
+                          !Object.keys(v).length
+                        )
+                          throw Error();
+                        if (generation.current === current)
+                          add((prev: object) => ({ ...prev, [k]: v }));
+                      } catch {
+                        say("需要 12 KB 内 JSON 对象");
+                      }
+                    }}
+                  />
+                </label>
+              ))}
+            </details>
+            <details className="options">
+              <summary>只读分析预算 · {limit} 次</summary>{" "}
+              <h3>任务累计软预算 · {budget} Token</h3>
+              <select
+                aria-label="任务预算"
+                value={preset}
+                onChange={(e) => {
+                  const k = e.target.value;
+                  presetTo(k);
+                  const v = (
+                    {
+                      快速分析: [3, 20000],
+                      标准分析: [5, 40000],
+                      深度分析: [8, 80000],
+                    } as Record<string, number[]>
+                  )[k];
+                  if (v) {
+                    max(v[0]);
+                    cap(v[1]);
+                  }
+                }}
+              >
+                {["快速分析", "标准分析", "深度分析", "自定义"].map((k) => (
+                  <option key={k}>{k}</option>
+                ))}
+              </select>
+              <details open={preset === "自定义"}>
+                <summary>高级设置 · 至多 {limit} 次</summary>
+                <h3>单轮调用上限 · 1 至 8</h3>
+                <input
+                  type="number"
+                  value={limit}
+                  min={1}
+                  max={8}
+                  onChange={(e) => max(+e.target.value)}
+                />
+                <p>包含续问，服务用量优先，缺失时预估，实际费用未知</p>
+                <input
+                  type="number"
+                  min={1}
+                  max={100000}
+                  value={budget}
+                  onChange={(e) => cap(+e.target.value)}
+                />
+              </details>
+            </details>{" "}
+            {t?.allocation && (
+              <details>
+                <summary>用量与预留</summary>已计 {t.allocation.spent ?? "—"} /{" "}
+                {t.allocation.user} · 末轮预留 {t.allocation.reserved} ·
+                费用未知
+                <pre>{JSON.stringify(t.usage, null, 2)}</pre>
+              </details>
+            )}
+            {t && (
+              <>
+                <p>
+                  请求 {t.calls} 次 · {t.elapsed_ms ?? "—"} ms
+                </p>
+                <p>
+                  Token{" "}
+                  {t.usage.map((u: any) => u.tokens ?? "未知").join(" / ") ||
+                    "—"}
+                </p>
+                <h3>检查覆盖</h3>
+                {Object.entries(t.audit || {}).map(([k, v]) => (
+                  <div className="row" key={k}>
+                    {k}
+                    <b>{String(v)}</b>
+                  </div>
+                ))}
+              </>
+            )}
+          </>
+        )}
+        {job && (
+          <NativeActions
+            job={job}
+            run={run}
+            pick={pickJob}
+            pending={submitting || (!!livePreview && !job.running)}
+            canSearch={canSearch}
+          />
+        )}
+        <details>
+          <summary>调整助手宽度</summary>
+          <input
+            aria-label="助手宽度"
+            type="range"
+            min="290"
+            max="420"
+            value={width}
+            onChange={(e) => resize(+e.target.value)}
+          />
+        </details>
         <p>UNKNOWN 表示证据不足。零异常不构成生产许可。</p>
       </section>
     </main>
   );
 }
-function Report({ r }: any) {
-  const p = r.plan;
+function DeliveryCard({
+  item,
+  open,
+}: {
+  item: Item;
+  open: (key: string) => void;
+}) {
+  const [image, show] = useState("");
+  const [error, say] = useState("");
+  useEffect(() => {
+    let live = true;
+    show("");
+    say("");
+    taskApi("image", { kind: "native", id: item.id, view: "pcb" })
+      .then((a) => {
+        if (live) show(a.src);
+      })
+      .catch((e) => {
+        if (live) say(e.message);
+      });
+    return () => {
+      live = false;
+    };
+  }, [item.id]);
   return (
-    <div className="notice">
-      <h3>
-        {p.title} · {r.status}
-      </h3>
-      <p>
-        {p.scope.join(" + ")}　{p.rationale}
-      </p>
-      {r.calculation && (
-        <details open>
-          <summary>独立计算 · {r.calculation.status}</summary>
-          <pre>{JSON.stringify(r.calculation, null, 2)}</pre>
-        </details>
-      )}
-      <b>{p.modules.join(" → ")}</b>
-      <p>
-        候选 BOM　{p.bom.join("、")}
-        <br />
-        连接　{p.connections.join("、")}
-        <br />
-        供电　{p.power}
-        <br />
-        风险　{p.risks.join("、")}
-        <br />
-        预期变化　{p.changes.join("、")}
-        <br />
-        验收　{p.acceptance.join("、")}
-      </p>
-      <details>
-        <summary>逐项判定与依据 {p.evidence.join(" ")}</summary>
-        <pre>{JSON.stringify(r, null, 2)}</pre>
-      </details>
-    </div>
+    <button className="delivery-card" onClick={() => open(item.id)}>
+      {image && <img alt="已交付 PCB 预览" src={image} />}
+      <span>
+        <small>
+          已交付 · {item.source ? "改版" : "新建"} · {item.id.slice(0, 6)}
+        </small>
+        <b>{describe(item)}</b>
+        {error ? (
+          <span role="alert">{error}</span>
+        ) : (
+          <span>查看原理图、PCB 与验收记录 →</span>
+        )}
+      </span>
+    </button>
   );
 }

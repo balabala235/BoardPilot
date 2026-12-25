@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from .acceptance import canonical
 from .branch import design
+from .access import Catalog, Grant, authorized_model
+from .design import locks_for
 from .changes import manifest
 from .cli import Fault, now
 from .execution import Transaction
@@ -47,7 +49,12 @@ def product(root, key):
 
 
 class Job:
-    def __init__(self, root, text, profile, source="", prior=None):
+    def __init__(
+        self, root, text, profile, source="", prior=None, *, grant, parent=None
+    ):
+        self.grant = grant
+        previous = prior.state if prior else {}
+        self.handoff = parent["summary"] if parent else previous.get("handoff")
         self.active = profile
         self.root = root
         self.key = uuid4().hex
@@ -72,7 +79,13 @@ class Job:
             "events": [],
             "source": source,
             "request": text,
+            "parent": parent["id"] if parent else previous.get("parent"),
+            "parent_run": parent["run_id"] if parent else previous.get("parent_run"),
+            "handoff": self.handoff,
+            "catalog": grant.mode,
+            "public_keywords": list(grant.words),
             "round": len(self.history),
+            "clarifications": list(previous.get("clarifications", [])),
             "prior": prior.key if prior else None,
         }
         folder = root / "runs" / self.key
@@ -159,13 +172,16 @@ class Job:
 
             self.report("按既有模型提案重新核对商品资料，新建隔离副本")
             proposal = self.reuse["plan"]
-            with session(t.cli) as ed:
+            with Catalog(t.cli, self.grant, t.guard, self.report) as ed:
                 codes = [proposal[k] for k in ("led", "resistor", "port")]
-                queries = [self.reuse["parts"][code]["model"] for code in codes]
-                lookup(ed, queries + codes, self.parts)
-                if not set(codes) <= self.parts.keys():
-                    raise Fault("目录未能再次核实所选料号")
-                bom = resolve(ed, codes, self.parts)
+                models = [self.reuse["parts"][code]["model"] for code in codes]
+                queries = models + codes if ed.automatic else list(self.grant.words)
+                fresh = {}
+                lookup(ed, queries, fresh)
+                if not set(codes) <= fresh.keys():
+                    raise Fault("目录未能再次核实所选料号，请核对授权词或重新规划")
+                bom = resolve(ed, codes, fresh)
+                self.parts.update(fresh)
             calc = check_plan(proposal, bom, self.existing, self.text)
             if calc != self.reuse["calculation"]:
                 raise Fault("选型参数已改变，需重新规划")
@@ -240,21 +256,25 @@ class Job:
                 if isinstance(exc, Fault)
                 else "数据或接口异常：" + type(exc).__name__
             )
+            recovering = self.tx.used and self.source
             self.state.update(
-                status="已取消" if self.cancel.is_set() else "停止", reason=message
+                status="正在恢复" if recovering else "停止", reason=message
             )
             self.report(message)
-            if self.tx.used and self.source:
+            if recovering:
                 try:
                     self.state.update(recovery=self.tx.restore())
                 except Exception:
                     self.report("自动恢复未核实，保留独立恢复点和原工程")
+                self.state.update(status="停止")
         finally:
             with lock:
                 if self.cancel.is_set():
                     self.state.update(status="已取消")
-                self.save()
-                active = None
+                try:
+                    self.save()
+                finally:
+                    active = None
 
     def start(self, status, fn, *args):
         global active
@@ -262,8 +282,13 @@ class Job:
             raise Fault("请等待当前工程任务完成")
         active = self.key
         self.state.update(status=status)
-        self.save()
-        threading.Thread(target=self.work, args=(fn, *args), daemon=True).start()
+        try:
+            self.save()
+            threading.Thread(target=self.work, args=(fn, *args), daemon=True).start()
+        except Exception:
+            active = None
+            self.state.update(status="停止", reason="无法启动任务，请检查本机运行环境")
+            raise
 
 
 def request_text(value):
@@ -279,7 +304,7 @@ def request_text(value):
     return value.strip()
 
 
-def dispatch(action, v):
+def dispatch(action, v, *, parent=None):
     with lock:
         root = workspace()
         if not root:
@@ -289,8 +314,31 @@ def dispatch(action, v):
         if action == "history":
             safe_path(root / "runs")
             items = []
+            damaged = 0
             for path in (root / "runs").glob("*/job.json"):
-                a = persisted(root, path.parent.name)
+                try:
+                    a = persisted(root, path.parent.name)
+                    if not all(
+                        isinstance(a.get(k), str)
+                        for k in ("time", "status", "request", "source")
+                    ):
+                        raise Fault("记录字段不全")
+                except (
+                    Fault,
+                    ValueError,
+                    OSError,
+                    KeyError,
+                    TypeError,
+                    AttributeError,
+                ):
+                    damaged += 1
+                    continue
+                if a["id"] not in jobs and a["status"] not in (
+                    "停止",
+                    "交付",
+                    "已取消",
+                ):
+                    a["status"] = "会话中止，需重新规划"
                 items.append(
                     {
                         k: a.get(k)
@@ -301,22 +349,37 @@ def dispatch(action, v):
                             "source",
                             "summary",
                             "request",
+                            "parent",
+                            "prior",
                         )
                     }
                 )
             return {
                 "enabled": True,
+                "warning": f"{damaged} 条工程记录不可用，已保留原文件"
+                if damaged
+                else None,
                 "items": sorted(items, key=lambda a: a["time"], reverse=True),
                 "current": active,
             }
         key = v.get("id", "")
         j = jobs.get(key)
+        if j and j.root != root:
+            raise Fault("隔离目录已切换，请重新规划")
         if action in ("image", "open"):
             source, _ = product(root, key)
             if action == "open":
                 from .cli import CLI
 
-                CLI()._call("open", "--path", project_file(source).as_posix())
+                opened = CLI()._call(
+                    "open", "--path", project_file(source).as_posix(), "--no-headless"
+                )
+                if (
+                    not opened
+                    or opened.get("headless") is not False
+                    or not opened.get("sessionId")
+                ):
+                    raise Fault("未能确认可见工程窗口，请在专业版核对打开状态")
                 return {"ok": True}
             from base64 import b64encode
 
@@ -338,7 +401,15 @@ def dispatch(action, v):
                 state.setdefault("previews", []).append("assembly")
             if j is None and state["status"] not in ("停止", "交付", "已取消"):
                 state["status"] = "会话中止，需重新规划"
+                state.pop("digest", None)
+            state["resumable"] = j is not None
             return state
+        if action in ("start", "retry", "answer", "correct"):
+            grant = Grant.read(v, required=True)
+            if v.get("locks") or v.get("firmware") or v.get("module"):
+                raise Fault(
+                    "当前原生执行器不能保障额外锁定项或附件约束，请仅运行只读分析"
+                )
         if action == "retry":
             if active:
                 raise Fault("已有任务正在运行")
@@ -347,6 +418,7 @@ def dispatch(action, v):
                 old["status"] != "停止"
                 or not old.get("plan")
                 or old.get("failure")
+                or locks_for(old["request"])
                 or v.get("confirm") is not True
             ):
                 raise Fault("不能复用此提案")
@@ -355,6 +427,7 @@ def dispatch(action, v):
                 request_text(old["request"]),
                 registry.current(resolve=False)[0],
                 old["source"],
+                grant=grant,
             )
             j.reuse = old
             j.history = old.get("previousPlans", [])
@@ -365,11 +438,14 @@ def dispatch(action, v):
             if active:
                 raise Fault("已有任务正在运行")
             policy(root)
-            profile = registry.current(resolve=False)[0]
-            if v.get("active") != profile or v.get("consent") is not True:
-                raise Fault("请确认当前模型与数据范围")
+            profile = authorized_model(v)
             if action == "start":
-                j = Job(root, request_text(v["text"]), profile, v.get("source", ""))
+                text = request_text(v["text"])
+                if locks_for(text):
+                    raise Fault("需求含禁止修改项，请先用只读分析核对范围")
+                j = Job(
+                    root, text, profile, v.get("source", ""), grant=grant, parent=parent
+                )
             elif not j or profile != j.active:
                 raise Fault("会话或配置已失效")
             elif action == "correct":
@@ -382,15 +458,27 @@ def dispatch(action, v):
                 ):
                     raise Fault("无法继续纠错")
                 prior = j
-                j = Job(root, j.text, profile, j.source, j)
+                j = Job(root, j.text, profile, j.source, j, grant=grant)
                 j.state.update(round=prior.state["round"] + 1, previousPlans=j.history)
                 prior.state["correction"] = j.key
                 prior.save()
             else:
                 if j.state["status"] != "待补充":
                     raise Fault("没有待补证任务")
-                j.text = request_text(j.text + "\n补充：" + request_text(v["text"]))
-                j.state.update(request=j.text, question=None)
+                answer = request_text(v["text"])
+                if locks_for(answer):
+                    raise Fault("新增禁止修改项，请停止后重新核对范围")
+                j.text = request_text(j.text + "\n补充：" + answer)
+                j.state["clarifications"].append(
+                    dict(question=j.question, answer=answer)
+                )
+                j.grant = grant
+                j.state.update(
+                    request=j.text,
+                    question=None,
+                    catalog=grant.mode,
+                    public_keywords=list(grant.words),
+                )
             jobs[j.key] = j
             j.start("规划中", j.plan)
         elif not j:
@@ -398,7 +486,9 @@ def dispatch(action, v):
         elif action == "approve":
             if (
                 j.state["status"] != "待授权"
-                or v["digest"] != j.tx.digest
+                or active
+                or j.cancel.is_set()
+                or v.get("digest") != j.tx.digest
                 or j.active != registry.current(resolve=False)[0]
             ):
                 raise Fault("授权已失效")
@@ -411,4 +501,4 @@ def dispatch(action, v):
             j.save()
         else:
             raise Fault("不支持的工程操作")
-        return copy.deepcopy(j.state)
+        return dict(copy.deepcopy(j.state), resumable=True)
